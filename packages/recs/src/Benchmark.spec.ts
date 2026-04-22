@@ -579,6 +579,301 @@ describe("B18 createLocalCache", () => {
 });
 
 // ---------------------------------------------------------------------------
+// B19-B23: Eternum-shape benchmarks (Resource 216 BigInt, ResourceArrival
+// 48 arrays, Building indexed positional). Models a 200-player Dojo client.
+// ---------------------------------------------------------------------------
+
+// Mirror of the real `s1_eternum::Resource` schema (216 fields, 137 BigInt) —
+// generated to be representative of resource-balance god-components without
+// pulling in the actual codegen file.
+function buildResourceSchema() {
+  const schema: Record<string, Type> = { entity_id: Type.Number };
+  // 137 BigInt balance fields + 78 production-tracking Numbers ≈ 216 keys
+  const balances = [
+    "STONE",
+    "COAL",
+    "WOOD",
+    "COPPER",
+    "IRONWOOD",
+    "OBSIDIAN",
+    "GOLD",
+    "SILVER",
+    "MITHRAL",
+    "ALCHEMICAL_SILVER",
+    "COLD_IRON",
+    "DEEP_CRYSTAL",
+    "RUBY",
+    "DIAMONDS",
+    "HARTWOOD",
+    "IGNIUM",
+    "TWILIGHT_QUARTZ",
+    "TRUE_ICE",
+    "ADAMANTINE",
+    "SAPPHIRE",
+    "ETHEREAL_SILICA",
+    "DRAGONHIDE",
+    "LABOR",
+    "WHEAT",
+    "FISH",
+    "DONKEY",
+    "KNIGHT_T1",
+    "KNIGHT_T2",
+    "KNIGHT_T3",
+    "CROSSBOWMAN_T1",
+  ];
+  for (const r of balances) schema[`${r}_BALANCE`] = Type.BigInt;
+  for (const r of balances) schema[`${r}_PRODUCTION`] = Type.BigInt;
+  for (const r of balances) schema[`${r}_PRODUCTION_RATE`] = Type.BigInt;
+  for (const r of balances) schema[`${r}_LAST_UPDATED`] = Type.Number;
+  for (const r of balances) schema[`${r}_BUILDING_COUNT`] = Type.Number;
+  for (const r of balances) schema[`${r}_BUILDING_TYPE`] = Type.Number;
+  for (const r of balances) schema[`${r}_BOOST`] = Type.Number;
+  return schema;
+}
+
+function makeResourceValue(seed: number) {
+  const v: Record<string, number | bigint> = { entity_id: seed };
+  const balances = [
+    "STONE",
+    "COAL",
+    "WOOD",
+    "COPPER",
+    "IRONWOOD",
+    "OBSIDIAN",
+    "GOLD",
+    "SILVER",
+    "MITHRAL",
+    "ALCHEMICAL_SILVER",
+    "COLD_IRON",
+    "DEEP_CRYSTAL",
+    "RUBY",
+    "DIAMONDS",
+    "HARTWOOD",
+    "IGNIUM",
+    "TWILIGHT_QUARTZ",
+    "TRUE_ICE",
+    "ADAMANTINE",
+    "SAPPHIRE",
+    "ETHEREAL_SILICA",
+    "DRAGONHIDE",
+    "LABOR",
+    "WHEAT",
+    "FISH",
+    "DONKEY",
+    "KNIGHT_T1",
+    "KNIGHT_T2",
+    "KNIGHT_T3",
+    "CROSSBOWMAN_T1",
+  ];
+  for (const r of balances) v[`${r}_BALANCE`] = BigInt(seed * 100);
+  for (const r of balances) v[`${r}_PRODUCTION`] = BigInt(seed * 10);
+  for (const r of balances) v[`${r}_PRODUCTION_RATE`] = BigInt(seed);
+  for (const r of balances) v[`${r}_LAST_UPDATED`] = seed;
+  for (const r of balances) v[`${r}_BUILDING_COUNT`] = seed % 10;
+  for (const r of balances) v[`${r}_BUILDING_TYPE`] = seed % 5;
+  for (const r of balances) v[`${r}_BOOST`] = seed % 3;
+  return v;
+}
+
+describe("B19-B23 Eternum-shape", () => {
+  test("B19: Hydrate 200 Resource (216-field) components, skipUpdateStream", () => {
+    const world = createWorld();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const Resource = defineComponent(world, buildResourceSchema() as any);
+    const entities: Entity[] = [];
+    for (let i = 0; i < 200; i++) entities.push(createEntity(world));
+    const values = entities.map((_, i) => makeResourceValue(i + 1));
+
+    bench(
+      "B19",
+      "Resource hydrate 200 entities (skipUpdateStream)",
+      () => {
+        for (let i = 0; i < entities.length; i++) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          setComponent(Resource, entities[i], values[i] as any, { skipUpdateStream: true });
+        }
+      },
+      { iterations: 5 },
+    );
+  });
+
+  test("B20: 50 Resource live updates with subscribed defineQuery (HasValue entity_id)", () => {
+    const world = createWorld();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const Resource = defineComponent(world, buildResourceSchema() as any);
+    const entities: Entity[] = [];
+    for (let i = 0; i < 200; i++) {
+      const e = createEntity(world);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      setComponent(Resource, e, makeResourceValue(i + 1) as any);
+      entities.push(e);
+    }
+    // UI-style query: "all Resource records for player 42"
+    const q = defineQuery(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      [Has(Resource as any), HasValue(Resource as any, { entity_id: 42 })],
+      { runOnInit: false },
+    );
+    let emitted = 0;
+    const sub = q.update$.subscribe(() => emitted++);
+
+    bench(
+      "B20",
+      "50 Resource updates with HasValue(entity_id) defineQuery",
+      () => {
+        emitted = 0;
+        for (let i = 0; i < 50; i++) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          setComponent(Resource, entities[i], makeResourceValue(i + 1) as any);
+        }
+      },
+      { iterations: 3, warmup: 1 },
+    );
+    console.log(`[BENCH-NOTE] B20 emitted events per 50 updates: ${emitted}`);
+    sub.unsubscribe();
+  });
+
+  test("B21: runQuery Has + HasValue on 200 Resource entities (non-indexed)", () => {
+    const world = createWorld();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const Resource = defineComponent(world, buildResourceSchema() as any);
+    for (let i = 0; i < 200; i++) {
+      const e = createEntity(world);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      setComponent(Resource, e, makeResourceValue(i + 1) as any);
+    }
+    bench(
+      "B21",
+      "runQuery Has(Resource) + HasValue(entity_id) over 200",
+      () => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        runQuery([Has(Resource as any), HasValue(Resource as any, { entity_id: 100 })]);
+      },
+      { iterations: 100 },
+    );
+  });
+
+  test("B22: ResourceArrival phantom updates (48 arrays, fresh refs every tick)", () => {
+    const world = createWorld();
+    const arrivalSchema: Record<string, Type> = {
+      entity_id: Type.Number,
+      day: Type.Number,
+      slot_1: Type.NumberArray,
+      slot_2: Type.NumberArray,
+      slot_3: Type.NumberArray,
+      slot_4: Type.NumberArray,
+      slot_5: Type.NumberArray,
+      slot_6: Type.NumberArray,
+      slot_7: Type.NumberArray,
+      slot_8: Type.NumberArray,
+    };
+    for (let i = 0; i < 40; i++) arrivalSchema[`extra_${i}`] = Type.NumberArray;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ResourceArrival = defineComponent(world, arrivalSchema as any);
+    const entities: Entity[] = [];
+    for (let i = 0; i < 100; i++) entities.push(createEntity(world));
+
+    // Build a stable "logical" payload — same numbers every tick, but the sync
+    // layer creates fresh array refs, which today triggers phantom updates.
+    function makePayload(seed: number) {
+      const v: Record<string, number | number[]> = { entity_id: seed, day: 1 };
+      for (let s = 1; s <= 8; s++) v[`slot_${s}`] = [1, 2, 3, 4, 5];
+      for (let i = 0; i < 40; i++) v[`extra_${i}`] = [seed, seed + 1];
+      return v;
+    }
+
+    // Initial set
+    for (let i = 0; i < entities.length; i++) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      setComponent(ResourceArrival, entities[i], makePayload(i) as any);
+    }
+
+    // Subscribe a query that will fire once per "real" change.
+    const q = defineQuery(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      [Has(ResourceArrival as any), HasValue(ResourceArrival as any, { entity_id: 42 })],
+      { runOnInit: false },
+    );
+    let emitted = 0;
+    const sub = q.update$.subscribe(() => emitted++);
+
+    bench(
+      "B22",
+      "ResourceArrival phantom updates (100 entities, fresh array refs)",
+      () => {
+        emitted = 0;
+        // Re-set every entity with semantically-identical payload (fresh refs).
+        for (let i = 0; i < entities.length; i++) {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          setComponent(ResourceArrival, entities[i], makePayload(i) as any);
+        }
+      },
+      { iterations: 3, warmup: 1 },
+    );
+    console.log(`[BENCH-NOTE] B22 emitted events (ideal=0, current=N): ${emitted}`);
+    sub.unsubscribe();
+  });
+
+  test("B23: 200 indexed Building entities, mixed HasValue queries from UI", () => {
+    const world = createWorld();
+    const Building = defineComponent(
+      world,
+      {
+        outer_col: Type.Number,
+        outer_row: Type.Number,
+        inner_col: Type.Number,
+        inner_row: Type.Number,
+        category: Type.Number,
+        bonus_percent: Type.Number,
+        entity_id: Type.Number,
+        outer_entity_id: Type.Number,
+        paused: Type.Boolean,
+      },
+      { indexed: true },
+    );
+    for (let i = 0; i < 200; i++) {
+      const e = createEntity(world);
+      setComponent(Building, e, {
+        outer_col: i % 20,
+        outer_row: i / 20,
+        inner_col: i % 5,
+        inner_row: (i / 5) % 5,
+        category: i % 8,
+        bonus_percent: i % 100,
+        entity_id: i + 1,
+        outer_entity_id: 1,
+        paused: false,
+      });
+    }
+
+    bench(
+      "B23",
+      "Building 200 entities, 20 mixed HasValue lookups",
+      () => {
+        // Typical "what's at this tile" UI loop, 20 lookups per frame.
+        for (let i = 0; i < 20; i++) {
+          runQuery([
+            Has(Building),
+            HasValue(Building, {
+              outer_col: i,
+              outer_row: i,
+              inner_col: 0,
+              inner_row: 0,
+              category: i % 8,
+              bonus_percent: 0,
+              entity_id: i + 1,
+              outer_entity_id: 1,
+              paused: false,
+            }),
+          ]);
+        }
+      },
+      { iterations: 50 },
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
 

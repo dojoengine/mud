@@ -2,11 +2,11 @@ import { filterNullish } from "@latticexyz/utils";
 import { observable, ObservableSet } from "mobx";
 import { concat, concatMap, filter, from, map, merge, Observable, of, share } from "rxjs";
 import {
-  componentValueEquals,
   getComponentEntities,
   getComponentValue,
   getEntitiesWithValue,
   hasComponent,
+  partialValueEquals,
 } from "./Component";
 import { UpdateType, Type } from "./constants";
 import {
@@ -174,8 +174,10 @@ function passesQueryFragment<T extends Schema>(entity: Entity, fragment: EntityQ
   }
 
   if (fragment.type === QueryFragmentType.HasValue) {
-    // Entity must have the given component value
-    return componentValueEquals(fragment.value, getComponentValue(fragment.component, entity));
+    // Read only the keys present in `fragment.value` instead of materializing
+    // the full component value (a 216-field Resource lookup goes from 216
+    // Map.get to N where N = keys in the partial — usually 1).
+    return partialValueEquals(fragment.component, entity, fragment.value);
   }
 
   if (fragment.type === QueryFragmentType.Not) {
@@ -184,8 +186,8 @@ function passesQueryFragment<T extends Schema>(entity: Entity, fragment: EntityQ
   }
 
   if (fragment.type === QueryFragmentType.NotValue) {
-    // Entity must not have the given component value
-    return !componentValueEquals(fragment.value, getComponentValue(fragment.component, entity));
+    // Same partial-key fast path as HasValue.
+    return !partialValueEquals(fragment.component, entity, fragment.value);
   }
 
   throw new Error("Unknown query fragment");

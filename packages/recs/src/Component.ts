@@ -276,13 +276,56 @@ export function componentValueEquals<S extends Schema, T = unknown>(
   a?: Partial<ComponentValue<S, T>>,
   b?: ComponentValue<S, T>,
 ): boolean {
+  if (a === b) return true;
   if (!a && !b) return true;
   if (!a || !b) return false;
 
   for (const key of Object.keys(a)) {
-    if (a[key] !== b[key]) return false;
+    if (!valueEquals(a[key], b[key])) return false;
   }
   return true;
+}
+
+/**
+ * Check whether an entity has the given partial component value, **without**
+ * materializing the full component value first. Reads only the keys present in
+ * `partial` straight from the per-key value Maps.
+ *
+ * Hot path for large components: a `HasValue(Resource, { entity_id: 42 })`
+ * check on the 216-field Eternum `Resource` component used to do 216 `Map.get`
+ * calls (the full `getComponentValue`) plus a key-by-key compare. With this it
+ * does 1 `Map.get` and 1 compare.
+ */
+export function partialValueEquals<S extends Schema, T = unknown>(
+  component: Component<S, Metadata, T>,
+  entity: Entity,
+  partial: Partial<ComponentValue<S, T>>,
+): boolean {
+  const sym = getEntitySymbol(entity);
+  for (const key of Object.keys(partial)) {
+    const valueMap = component.values[key];
+    if (!valueMap) return false;
+    if (!valueEquals(valueMap.get(sym), (partial as Record<string, unknown>)[key])) return false;
+  }
+  return true;
+}
+
+/**
+ * Equality with array shallow-compare. Used by query fragment checks so a
+ * fresh array reference with identical contents (very common when a sync layer
+ * re-emits snapshots) doesn't read as "different". For non-array values this
+ * collapses to `===`.
+ */
+function valueEquals(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
