@@ -1,5 +1,83 @@
 # Change Log
 
+## 2.1.0 (`@dojoengine/recs`)
+
+Republished as `@dojoengine/recs` from this repository. Backwards-compatible
+with `@dojoengine/recs@2.0.13` at the runtime API level; the Schema type
+widening is additive (every old flat schema still satisfies `Type | Schema`).
+
+### Nested schema support (ported from the previous fork)
+
+- `Schema` is now `{ [key: string]: Type | Schema }` so sub-struct fields
+  like Eternum's `WorldConfig.season_addresses_config` type-check without
+  casts. `ComponentValue` and `Component.values` handle the recursion.
+
+### Query correctness
+
+- `HasValue` / `NotValue` read only the keys present in the partial value,
+  avoiding a full `getComponentValue` materialization. On a 216-field
+  `Resource` component this drops per-check cost from 216 `Map.get` to 1.
+- `valueEquals` recurses into plain objects and arrays. Fixes silent
+  `HasValue(WorldConfig, { season_addresses_config: { … } })` failures on
+  fresh object/array references with identical contents — previously
+  compared by reference and always returned `false`.
+
+### Performance
+
+- `removeOverride` is now O(K_entity) via a per-entity override list
+  (was O(N log N) over all overrides in the world).
+- `hasComponent` and `Component.entities()` cache the first values-Map per
+  component — no more `Object.values(component.values)[0]` allocation per
+  query iteration.
+- `runQuery` no longer defensively spread-copies the entity set per
+  fragment; mutations are collected into `toDelete` / `toAdd` arrays.
+  `getChildEntities` is memoized per `runQuery` call so shared proxy
+  ancestors aren't re-walked.
+- `defineQuery` deduplicates component subscriptions (a fragment list with
+  the same component twice used to double-process every emission) and
+  pre-buckets fragments by component id.
+- `setComponent` skips the previous-value read when
+  `skipUpdateStream: true` (used by bulk-hydration syncs).
+- `createLocalCache` flushes are coalesced via `throttleTime` — a burst
+  of 200 updates does 2 storage writes instead of 200.
+
+### Indexer
+
+- `getValueKey` uses a schema-ordered, delimiter-separated
+  `JSON.stringify(value[k], bigIntReplacer)` key. Fixes collisions like
+  `{x:"1/2",y:"3"}` vs `{x:"1",y:"2/3"}`, and fixes the
+  `TypeError: Do not know how to serialize a BigInt` crash on any indexed
+  component with `Type.BigInt` / `Type.BigIntArray` fields.
+- Empty value-buckets are GC'd on remove so components with many unique
+  values (positions, balances) no longer leak a bucket entry per distinct
+  value forever.
+- No-op re-indexes are skipped when the value didn't actually change
+  between emissions.
+
+### Bug fixes
+
+- `setComponent(OverridableComponent, …)` no longer throws
+  `TypeError: Method Map.prototype.set called on incompatible receiver`;
+  `Map.prototype` methods are bound to the target on the per-key proxy.
+- The per-key `valueProxyHandler.get` honors `null` overrides correctly by
+  checking `key in override` instead of `override[key] != null`.
+
+### New APIs
+
+- `getDiagnostics(world)` — returns `{ entityCount, componentCount,
+components: [{ id, entitiesWithValue, indexerBuckets? }] }`. For
+  long-running-session health metrics.
+- `getIndexerStats(component)` — returns `{ bucketCount }` for indexed
+  components (undefined otherwise).
+
+### Tooling
+
+- 29 benchmarks (`pnpm test:bench`) with committed `baseline.json`.
+  B1–B18 cover generic hot paths, B19–B24 cover Eternum-shape workloads
+  (216-field Resource, 48-array ResourceArrival, BigInt-indexed Guild),
+  B25 is a soak test that asserts no linear-growth leaks across 10 churn
+  cycles, B26 covers nested-schema `HasValue`.
+
 ## 2.2.23
 
 ### Patch Changes
