@@ -19,7 +19,7 @@ import {
   setComponent,
 } from "./Component";
 import { createIndexer } from "./Indexer";
-import { createWorld } from "./World";
+import { createWorld, getDiagnostics } from "./World";
 import { createEntity } from "./Entity";
 import { Type } from "./constants";
 import { defineQuery, getChildEntities, Has, HasValue, NotValue, ProxyExpand, runQuery } from "./Query";
@@ -903,6 +903,180 @@ describe("B19-B23 Eternum-shape", () => {
     );
   });
 });
+
+// ---------------------------------------------------------------------------
+// B26: nested-schema HasValue (Eternum WorldConfig-shape).
+// Dojo's recs fork allows schemas with nested sub-struct object literals
+// (e.g. `season_addresses_config: { season_pass_address: BigInt, ... }`).
+// At runtime each nested field is stored as a single opaque object under one
+// schema key, so HasValue checks need to deep-compare the nested value.
+// ---------------------------------------------------------------------------
+
+describe("B26 nested-schema HasValue", () => {
+  test("B26: HasValue with nested sub-struct value on WorldConfig-shape", () => {
+    const world = createWorld();
+    // Real Dojo/Eternum-style nested schema — Schema now accepts sub-schemas
+    // natively, no `Type.T as any` casts needed.
+    const WorldConfig = defineComponent(world, {
+      config_id: Type.Number,
+      admin_address: Type.BigInt,
+      season_addresses_config: {
+        season_pass_address: Type.BigInt,
+        realms_address: Type.BigInt,
+        lords_address: Type.BigInt,
+      },
+      bank_config: {
+        lp_fee_num: Type.Number,
+        lp_fee_denom: Type.Number,
+        owner_fee_num: Type.Number,
+        owner_fee_denom: Type.Number,
+      },
+      map_config: {
+        reward_resource_amount: Type.Number,
+        shards_mines_win_probability: Type.Number,
+        agent_discovery_prob: Type.Number,
+      },
+    });
+
+    // A single "world config" entity — the real Eternum WorldConfig has only
+    // one entity ever. HasValue is typically called from UI hooks reacting to
+    // a config update.
+    const cfgEntity = createEntity(world);
+    setComponent(WorldConfig, cfgEntity, {
+      config_id: 1,
+      admin_address: 0xdeadbeefn,
+      season_addresses_config: { season_pass_address: 0xaaaan, realms_address: 0xbbbbn, lords_address: 0xccccn },
+      bank_config: { lp_fee_num: 3, lp_fee_denom: 1000, owner_fee_num: 2, owner_fee_denom: 1000 },
+      map_config: { reward_resource_amount: 100, shards_mines_win_probability: 5, agent_discovery_prob: 10 },
+    });
+
+    bench(
+      "B26",
+      "HasValue nested sub-struct x 10k (WorldConfig shape)",
+      () => {
+        for (let i = 0; i < 10_000; i++) {
+          // Fresh object literal every call — forces the deep-compare path.
+          runQuery([
+            Has(WorldConfig),
+            HasValue(WorldConfig, {
+              season_addresses_config: {
+                season_pass_address: 0xaaaan,
+                realms_address: 0xbbbbn,
+                lords_address: 0xccccn,
+              },
+            }),
+          ]);
+        }
+      },
+      { iterations: 5 },
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// B25: soak test — catches linear-growth leaks over many churn cycles.
+// Models a long-running game (e.g. 2-month session) where entities are
+// continuously created and deleted. Asserts per-cycle time stays flat and
+// diagnostics return to near-zero after all entities are deleted.
+// ---------------------------------------------------------------------------
+
+describe("B25 soak", () => {
+  test("B25: 10 churn cycles x 1000 entities — per-cycle time stays flat", () => {
+    const world = createWorld();
+    const Position = defineComponent(world, { x: Type.Number, y: Type.Number }, { indexed: true });
+    const Guild = defineComponent(world, { guild_id: Type.BigInt, member_count: Type.Number }, { indexed: true });
+    const Resource = defineComponent(world, {
+      entity_id: Type.Number,
+      balance: Type.BigInt,
+    });
+    const Movable = defineComponent(world, { speed: Type.Number });
+
+    const ENTITIES_PER_CYCLE = 1000;
+    const CYCLES = 10;
+    const cycleMs: number[] = [];
+
+    const initial = getDiagnostics(world);
+
+    for (let cycle = 0; cycle < CYCLES; cycle++) {
+      const start = process.hrtime.bigint();
+
+      const entities: Entity[] = [];
+      for (let i = 0; i < ENTITIES_PER_CYCLE; i++) {
+        const e = createEntity(world);
+        setComponent(Position, e, { x: cycle * 10_000 + i, y: cycle });
+        setComponent(Guild, e, { guild_id: BigInt(i + cycle * 1000), member_count: i % 100 });
+        setComponent(Resource, e, { entity_id: i, balance: BigInt(i * 100) });
+        if (i % 2 === 0) setComponent(Movable, e, { speed: i });
+        entities.push(e);
+      }
+
+      // Exercise the read paths a couple of times per cycle so stale data
+      // actually participates in queries.
+      runQuery([Has(Position), Has(Movable)]);
+      runQuery([Has(Guild), HasValue(Guild, { member_count: 50 })]);
+      runQuery([Has(Resource)]);
+
+      for (const e of entities) world.deleteEntity(e);
+
+      cycleMs.push(Number(process.hrtime.bigint() - start) / 1_000_000);
+    }
+
+    const final = getDiagnostics(world);
+    const firstCycle = cycleMs[0];
+    const lastCycle = cycleMs[cycleMs.length - 1];
+    const slowdown = lastCycle / firstCycle;
+    const avgFirstHalf = avg(cycleMs.slice(0, CYCLES / 2));
+    const avgSecondHalf = avg(cycleMs.slice(CYCLES / 2));
+    const halfSlowdown = avgSecondHalf / avgFirstHalf;
+
+    // Emit as a regular bench line so it lands in baseline.json.
+    bench(
+      "B25",
+      "soak 10 cycles x 1000 entities (churn)",
+      () => {
+        /* measurement already collected above; no-op for consistent output */
+      },
+      { iterations: 1, warmup: 0 },
+    );
+    console.log(`[BENCH-NOTE] B25 cycle ms: [${cycleMs.map((n) => n.toFixed(1)).join(", ")}]`);
+    console.log(
+      `[BENCH-NOTE] B25 first=${firstCycle.toFixed(1)}ms last=${lastCycle.toFixed(1)}ms ` +
+        `slowdown=${slowdown.toFixed(2)}x halfAvgSlowdown=${halfSlowdown.toFixed(2)}x`,
+    );
+    console.log(
+      `[BENCH-NOTE] B25 entities initial=${initial.entityCount} final=${final.entityCount} ` +
+        `(leaked=${final.entityCount - initial.entityCount})`,
+    );
+    for (const c of final.components) {
+      if (c.entitiesWithValue > 0 || (c.indexerBuckets && c.indexerBuckets > 0)) {
+        console.log(
+          `[BENCH-NOTE] B25 leak: component=${c.id} values=${c.entitiesWithValue} buckets=${c.indexerBuckets ?? "-"}`,
+        );
+      }
+    }
+
+    // Linear-growth guard: last cycle should not be >3x the first cycle. This
+    // allows for warmup + GC jitter but catches real linear leaks where per-
+    // cycle cost scales with total work so far.
+    expect(slowdown).toBeLessThan(3);
+    // Stronger signal: avg of second-half cycles shouldn't be >2x first half.
+    expect(halfSlowdown).toBeLessThan(2);
+    // Entity cleanup: deleting every entity should empty the world.
+    expect(final.entityCount).toBe(initial.entityCount);
+    // Per-component cleanup: no component should retain values for deleted entities.
+    for (const c of final.components) {
+      expect(c.entitiesWithValue).toBe(0);
+    }
+    // Per-indexer cleanup: no indexer should retain buckets for deleted values.
+    for (const c of final.components) {
+      if (c.indexerBuckets !== undefined) expect(c.indexerBuckets).toBe(0);
+    }
+  });
+});
+
+function avg(xs: number[]): number {
+  return xs.reduce((a, b) => a + b, 0) / xs.length;
+}
 
 // ---------------------------------------------------------------------------
 // helpers

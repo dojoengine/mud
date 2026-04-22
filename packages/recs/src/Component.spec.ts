@@ -318,6 +318,67 @@ describe("Component", () => {
       expect(getComponentValue(Position, entity)).toEqual({ x: 7, y: 8 });
     });
 
+    it("defineComponent accepts nested schemas and round-trips typed nested values (Dojo compat)", () => {
+      // The fork we merged from allows sub-struct schemas like
+      // `season_addresses_config: { season_pass_address: Type.BigInt, ... }`.
+      // Verify this compiles without casts AND round-trips at runtime.
+      const WorldConfig = defineComponent(world, {
+        config_id: Type.Number,
+        admin_address: Type.BigInt,
+        season_addresses_config: {
+          season_pass_address: Type.BigInt,
+          realms_address: Type.BigInt,
+        },
+      });
+      const entity = createEntity(world);
+      setComponent(WorldConfig, entity, {
+        config_id: 1,
+        admin_address: 0xdeadbeefn,
+        season_addresses_config: {
+          season_pass_address: 42n,
+          realms_address: 100n,
+        },
+      });
+
+      const readback = getComponentValue(WorldConfig, entity);
+      expect(readback).toEqual({
+        config_id: 1,
+        admin_address: 0xdeadbeefn,
+        season_addresses_config: { season_pass_address: 42n, realms_address: 100n },
+      });
+      // Nested partial HasValue uses deep-compare — a fresh nested-object
+      // literal with identical content must match.
+      expect(
+        getEntitiesWithValue(WorldConfig, {
+          season_addresses_config: { season_pass_address: 42n, realms_address: 100n },
+        }),
+      ).toEqual(new Set([entity]));
+    });
+
+    it("componentValueEquals deep-compares nested objects (Dojo/Eternum WorldConfig shape)", () => {
+      // Regression: before the nested-object branch in valueEquals, HasValue
+      // checks against components that store nested sub-structs (e.g. Eternum
+      // WorldConfig.season_addresses_config) silently returned false because
+      // the stored value was a fresh object reference.
+      const a = {
+        config_id: 1,
+        season_addresses_config: { season_pass_address: 42n, realms_address: 100n },
+      };
+      const b = {
+        config_id: 1,
+        season_addresses_config: { season_pass_address: 42n, realms_address: 100n },
+      };
+      const c = {
+        config_id: 1,
+        season_addresses_config: { season_pass_address: 42n, realms_address: 999n },
+      };
+      expect(componentValueEquals(a, b)).toBe(true);
+      expect(componentValueEquals(a, c)).toBe(false);
+      // Nested arrays inside objects are also deep-compared.
+      expect(componentValueEquals({ ids: [1n, 2n] }, { ids: [1n, 2n] })).toBe(true);
+      expect(componentValueEquals({ ids: [1n, 2n] }, { ids: [1n, 3n] })).toBe(false);
+    });
+
     it("preserves a null override on a key (proxy.get respects 'in' over '!= null')", () => {
       // Regression: the per-key proxy used `!= null`, which silently fell back
       // to the source value when a partial override explicitly set null.

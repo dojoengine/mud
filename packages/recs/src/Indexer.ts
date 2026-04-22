@@ -12,6 +12,30 @@ function bigIntReplacer(_key: string, value: unknown): unknown {
   return typeof value === "bigint" ? value.toString() : value;
 }
 
+export type IndexerStats = {
+  /** Number of distinct value buckets currently live. */
+  bucketCount: number;
+};
+
+// Per-indexer stats accessor registered at `createIndexer` time. Lets
+// `getDiagnostics` peek into bucket counts without exposing the internal Map
+// or promoting the indexer's shape to the public type.
+const indexerStatsByComponent = new WeakMap<
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  Component<any, any, any>,
+  () => IndexerStats
+>();
+
+/**
+ * Read live stats from an indexed component. Returns `undefined` for
+ * non-indexed components. Intended for long-running-session health checks
+ * (e.g. alert if bucket count grows without entity count growing → leak).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function getIndexerStats(component: Component<any, any, any>): IndexerStats | undefined {
+  return indexerStatsByComponent.get(component)?.();
+}
+
 /**
  * Create an indexed component from a given component.
  *
@@ -106,5 +130,7 @@ export function createIndexer<S extends Schema, M extends Metadata, T = unknown>
 
   component.world.registerDisposer(() => subscription?.unsubscribe());
 
-  return { ...component, getEntitiesWithValue };
+  const indexer = { ...component, getEntitiesWithValue };
+  indexerStatsByComponent.set(indexer, () => ({ bucketCount: valueToEntities.size }));
+  return indexer;
 }

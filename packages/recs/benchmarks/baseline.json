@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-04-22T06:47:42.887Z",
+  "capturedAt": "2026-04-22T07:11:05.492Z",
   "nodeVersion": "v20.9.0",
   "platform": "darwin",
   "results": [
@@ -7,244 +7,262 @@
       "id": "B1",
       "name": "hasComponent x 100k",
       "iterations": 100,
-      "totalMs": 16.2321,
-      "avgMs": 0.162321,
-      "opsPerSec": 6160.62,
+      "totalMs": 14.906,
+      "avgMs": 0.14906,
+      "opsPerSec": 6708.69,
       "heapDeltaBytes": 4344
     },
     {
       "id": "B2",
       "name": "Component.entities() iter 100k",
       "iterations": 10,
-      "totalMs": 138.6103,
-      "avgMs": 13.861033,
-      "opsPerSec": 72.14,
-      "heapDeltaBytes": 1020872
+      "totalMs": 133.984,
+      "avgMs": 13.398404,
+      "opsPerSec": 74.64,
+      "heapDeltaBytes": 1192752
     },
     {
       "id": "B3",
       "name": "Indexer add+remove 10k unique values",
       "iterations": 3,
-      "totalMs": 337.2535,
-      "avgMs": 112.417847,
-      "opsPerSec": 8.9,
-      "heapDeltaBytes": 4912056
+      "totalMs": 325.0461,
+      "avgMs": 108.348708,
+      "opsPerSec": 9.23,
+      "heapDeltaBytes": 4490696
     },
     {
       "id": "B4",
       "name": "Indexer.getEntitiesWithValue x 10k",
       "iterations": 5,
-      "totalMs": 894.5819,
-      "avgMs": 178.916383,
-      "opsPerSec": 5.59,
-      "heapDeltaBytes": 768944
+      "totalMs": 863.7314,
+      "avgMs": 172.746283,
+      "opsPerSec": 5.79,
+      "heapDeltaBytes": 763720
     },
     {
       "id": "B5",
       "name": "Indexer no-op setComponent x 10k",
       "iterations": 5,
-      "totalMs": 138.3872,
-      "avgMs": 27.677433,
-      "opsPerSec": 36.13,
-      "heapDeltaBytes": -271928
+      "totalMs": 133.2433,
+      "avgMs": 26.648658,
+      "opsPerSec": 37.53,
+      "heapDeltaBytes": 449648
     },
     {
       "id": "B6",
       "name": "Indexer key-collision regression",
       "iterations": 1000,
-      "totalMs": 1.1257,
-      "avgMs": 0.001126,
-      "opsPerSec": 888329.83,
-      "heapDeltaBytes": 472432
+      "totalMs": 1.0425,
+      "avgMs": 0.001043,
+      "opsPerSec": 959194.89,
+      "heapDeltaBytes": 472408
     },
     {
       "id": "B7-100",
       "name": "removeOverride x 100",
       "iterations": 3,
-      "totalMs": 1.8792,
-      "avgMs": 0.626403,
-      "opsPerSec": 1596.42,
-      "heapDeltaBytes": 808992
+      "totalMs": 1.6578,
+      "avgMs": 0.552583,
+      "opsPerSec": 1809.68,
+      "heapDeltaBytes": 807184
     },
     {
       "id": "B7-1k",
       "name": "removeOverride x 1000",
       "iterations": 3,
-      "totalMs": 20.3969,
-      "avgMs": 6.798958,
-      "opsPerSec": 147.08,
-      "heapDeltaBytes": -10266768
+      "totalMs": 20.2441,
+      "avgMs": 6.748028,
+      "opsPerSec": 148.19,
+      "heapDeltaBytes": -10413864
     },
     {
       "id": "B7-5k",
       "name": "removeOverride x 5000",
       "iterations": 3,
-      "totalMs": 215.7248,
-      "avgMs": 71.908278,
-      "opsPerSec": 13.91,
-      "heapDeltaBytes": -4193784
+      "totalMs": 199.6026,
+      "avgMs": 66.534194,
+      "opsPerSec": 15.03,
+      "heapDeltaBytes": -5999832
     },
     {
       "id": "B8",
       "name": "Overridable.entities() x 1k",
       "iterations": 3,
-      "totalMs": 6385.9152,
-      "avgMs": 2128.638389,
-      "opsPerSec": 0.47,
-      "heapDeltaBytes": 5863664
+      "totalMs": 5676.866,
+      "avgMs": 1892.288681,
+      "opsPerSec": 0.53,
+      "heapDeltaBytes": 5922960
     },
     {
       "id": "B9",
       "name": "Overridable values[x].keys() x 1k",
       "iterations": 3,
-      "totalMs": 1806.6846,
-      "avgMs": 602.228195,
-      "opsPerSec": 1.66,
+      "totalMs": 1611.7993,
+      "avgMs": 537.266445,
+      "opsPerSec": 1.86,
       "heapDeltaBytes": 5994624
     },
     {
       "id": "B10-10k",
       "name": "runQuery 4 Has on 10000 entities",
       "iterations": 5,
-      "totalMs": 50.8411,
-      "avgMs": 10.168217,
-      "opsPerSec": 98.35,
-      "heapDeltaBytes": 6668288
+      "totalMs": 37.373,
+      "avgMs": 7.474592,
+      "opsPerSec": 133.79,
+      "heapDeltaBytes": 6879808
     },
     {
       "id": "B10-100k",
       "name": "runQuery 4 Has on 100000 entities",
       "iterations": 5,
-      "totalMs": 534.5968,
-      "avgMs": 106.919367,
-      "opsPerSec": 9.35,
-      "heapDeltaBytes": 15334224
+      "totalMs": 462.1503,
+      "avgMs": 92.430058,
+      "opsPerSec": 10.82,
+      "heapDeltaBytes": 15120744
     },
     {
       "id": "B11",
       "name": "runQuery Has + HasValue (non-indexed)",
       "iterations": 50,
-      "totalMs": 376.6366,
-      "avgMs": 7.532733,
-      "opsPerSec": 132.75,
-      "heapDeltaBytes": -14919344
+      "totalMs": 400.2439,
+      "avgMs": 8.004878,
+      "opsPerSec": 124.92,
+      "heapDeltaBytes": 5811904
     },
     {
       "id": "B12",
       "name": "getChildEntities d=4 b=10 (non-indexed)",
       "iterations": 1,
-      "totalMs": 10951.8815,
-      "avgMs": 10951.8815,
+      "totalMs": 10876.2097,
+      "avgMs": 10876.209666,
       "opsPerSec": 0.09,
-      "heapDeltaBytes": 2656912
+      "heapDeltaBytes": 2822656
     },
     {
       "id": "B13",
       "name": "getChildEntities d=4 b=10 (indexed)",
       "iterations": 5,
-      "totalMs": 25.9504,
-      "avgMs": 5.190083,
-      "opsPerSec": 192.68,
-      "heapDeltaBytes": -895184
+      "totalMs": 19.7355,
+      "avgMs": 3.9471,
+      "opsPerSec": 253.35,
+      "heapDeltaBytes": -1180608
     },
     {
       "id": "B14",
       "name": "defineQuery proxy, 100 updates on 10k matched",
       "iterations": 3,
-      "totalMs": 3464.2095,
-      "avgMs": 1154.736486,
-      "opsPerSec": 0.87,
-      "heapDeltaBytes": 29335168
+      "totalMs": 2841.0332,
+      "avgMs": 947.011069,
+      "opsPerSec": 1.06,
+      "heapDeltaBytes": 15752224
     },
     {
       "id": "B15",
       "name": "defineQuery same-component 2 fragments, 1k updates",
       "iterations": 3,
-      "totalMs": 11.6388,
-      "avgMs": 3.879597,
-      "opsPerSec": 257.76,
-      "heapDeltaBytes": -11990784
+      "totalMs": 8.9887,
+      "avgMs": 2.996222,
+      "opsPerSec": 333.75,
+      "heapDeltaBytes": 4362096
     },
     {
       "id": "B16",
       "name": "setComponent skipUpdateStream x 100k",
       "iterations": 3,
-      "totalMs": 158.6892,
-      "avgMs": 52.896417,
-      "opsPerSec": 18.9,
-      "heapDeltaBytes": -3252720
+      "totalMs": 141.3933,
+      "avgMs": 47.131111,
+      "opsPerSec": 21.22,
+      "heapDeltaBytes": -3242440
     },
     {
       "id": "B17",
       "name": "componentValueEquals x 1M",
       "iterations": 3,
-      "totalMs": 559.7824,
-      "avgMs": 186.594139,
-      "opsPerSec": 5.36,
-      "heapDeltaBytes": 10610616
+      "totalMs": 461.4195,
+      "avgMs": 153.806514,
+      "opsPerSec": 6.5,
+      "heapDeltaBytes": 10607160
     },
     {
       "id": "B18",
       "name": "createLocalCache 200 updates / 1k entities",
       "iterations": 1,
-      "totalMs": 0.281,
-      "avgMs": 0.280958,
-      "opsPerSec": 3559.25,
-      "heapDeltaBytes": 155360
+      "totalMs": 0.3134,
+      "avgMs": 0.313375,
+      "opsPerSec": 3191.07,
+      "heapDeltaBytes": 155344
     },
     {
       "id": "B19",
       "name": "Resource hydrate 200 entities (skipUpdateStream)",
       "iterations": 5,
-      "totalMs": 39.4787,
-      "avgMs": 7.895733,
-      "opsPerSec": 126.65,
-      "heapDeltaBytes": -2383160
+      "totalMs": 38.6028,
+      "avgMs": 7.720558,
+      "opsPerSec": 129.52,
+      "heapDeltaBytes": 7443736
     },
     {
       "id": "B20",
       "name": "50 Resource updates with HasValue(entity_id) defineQuery",
       "iterations": 3,
-      "totalMs": 37.9538,
-      "avgMs": 12.651278,
-      "opsPerSec": 79.04,
-      "heapDeltaBytes": -864000
+      "totalMs": 36.1458,
+      "avgMs": 12.048611,
+      "opsPerSec": 83,
+      "heapDeltaBytes": 379136
     },
     {
       "id": "B21",
       "name": "runQuery Has(Resource) + HasValue(entity_id) over 200",
       "iterations": 100,
-      "totalMs": 13.3745,
-      "avgMs": 0.133745,
-      "opsPerSec": 7476.92,
-      "heapDeltaBytes": 4057960
+      "totalMs": 15.033,
+      "avgMs": 0.15033,
+      "opsPerSec": 6652.01,
+      "heapDeltaBytes": 4009568
     },
     {
       "id": "B22",
       "name": "ResourceArrival phantom updates (100 entities, fresh array refs)",
       "iterations": 3,
-      "totalMs": 12.9564,
-      "avgMs": 4.318792,
-      "opsPerSec": 231.55,
-      "heapDeltaBytes": -8330872
+      "totalMs": 12.9913,
+      "avgMs": 4.330445,
+      "opsPerSec": 230.92,
+      "heapDeltaBytes": -7731960
     },
     {
       "id": "B23",
       "name": "Building 200 entities, 20 mixed HasValue lookups",
       "iterations": 50,
-      "totalMs": 139.48,
-      "avgMs": 2.7896,
-      "opsPerSec": 358.47,
-      "heapDeltaBytes": -10504480
+      "totalMs": 156.2686,
+      "avgMs": 3.125372,
+      "opsPerSec": 319.96,
+      "heapDeltaBytes": 4656256
     },
     {
       "id": "B24",
       "name": "Indexed Guild (3 BigInt/Number fields) x 1k HasValue lookups",
       "iterations": 5,
-      "totalMs": 2180.8185,
-      "avgMs": 436.163692,
-      "opsPerSec": 2.29,
-      "heapDeltaBytes": 6660904
+      "totalMs": 2065.0783,
+      "avgMs": 413.015658,
+      "opsPerSec": 2.42,
+      "heapDeltaBytes": 6489128
+    },
+    {
+      "id": "B26",
+      "name": "HasValue nested sub-struct x 10k (WorldConfig shape)",
+      "iterations": 5,
+      "totalMs": 155.3997,
+      "avgMs": 31.079942,
+      "opsPerSec": 32.18,
+      "heapDeltaBytes": -3495936
+    },
+    {
+      "id": "B25",
+      "name": "soak 10 cycles x 1000 entities (churn)",
+      "iterations": 1,
+      "totalMs": 0.0057,
+      "avgMs": 0.005667,
+      "opsPerSec": 176460.21,
+      "heapDeltaBytes": 304
     }
   ]
 }

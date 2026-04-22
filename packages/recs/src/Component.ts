@@ -231,7 +231,12 @@ export function getComponentValue<S extends Schema, T = unknown>(
   const schemaKeys = Object.keys(component.schema);
   for (const key of schemaKeys) {
     const val = component.values[key].get(entitySymbol);
-    if (val === undefined && !OptionalTypes.includes(component.schema[key])) return undefined;
+    // Nested sub-schemas (`Schema` values) are stored as a single opaque
+    // object under one top-level key; they are never an optional Type, so
+    // treating them as non-optional here is correct.
+    const fieldSchema = component.schema[key];
+    const isOptional = typeof fieldSchema !== "object" && OptionalTypes.includes(fieldSchema);
+    if (val === undefined && !isOptional) return undefined;
     value[key] = val;
   }
 
@@ -311,21 +316,51 @@ export function partialValueEquals<S extends Schema, T = unknown>(
 }
 
 /**
- * Equality with array shallow-compare. Used by query fragment checks so a
- * fresh array reference with identical contents (very common when a sync layer
- * re-emits snapshots) doesn't read as "different". For non-array values this
- * collapses to `===`.
+ * Equality used by query fragment checks:
+ * - Primitives / BigInt / references: `===`.
+ * - Arrays: length + element-wise recursive compare.
+ * - Plain objects: same own-key set + value-wise recursive compare.
+ * - Anything else (class instances, Map, Set, …): strict reference equality.
+ *
+ * Fixes silent `HasValue` failures on fresh array/object references with
+ * identical contents — very common for sync layers that re-emit snapshots.
+ * Also required for Dojo-style nested schemas (e.g. Eternum `WorldConfig`)
+ * where sub-structs are stored as nested objects under a single schema key.
  */
 function valueEquals(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (Array.isArray(a) && Array.isArray(b)) {
+  if (a === null || b === null || a === undefined || b === undefined) return false;
+
+  const aIsArray = Array.isArray(a);
+  const bIsArray = Array.isArray(b);
+  if (aIsArray !== bIsArray) return false;
+  if (aIsArray && bIsArray) {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
-      if (a[i] !== b[i]) return false;
+      if (!valueEquals(a[i], b[i])) return false;
     }
     return true;
   }
-  return false;
+
+  if (typeof a !== "object" || typeof b !== "object") return false;
+  // Only deep-compare plain objects; bail on class instances and other
+  // built-ins whose identity matters (Map, Set, Date, …).
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!valueEquals((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  }
+  return true;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (v === null || typeof v !== "object") return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
 }
 
 /**
