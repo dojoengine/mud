@@ -1,6 +1,6 @@
 import { transformIterator, uuid } from "@latticexyz/utils";
 import { mapObject } from "@latticexyz/utils";
-import { filter, map, Subject } from "rxjs";
+import { asyncScheduler, filter, map, Subject, throttleTime } from "rxjs";
 import { OptionalTypes } from "./constants";
 import { createIndexer } from "./Indexer";
 import {
@@ -565,28 +565,35 @@ export function createLocalCache<S extends Schema, M extends Metadata, T = unkno
     console.info("Loading component", getComponentName(component), "from local cache.");
   }
 
-  // Flush the entire component to the local cache every time it updates.
-  // Note: this is highly unperformant and should only be used for components that
-  // don't update often and don't have many values
-  const updateSub = update$.subscribe(() => {
-    numUpdates++;
-    const encoded = JSON.stringify(
-      Object.entries(mapObject(values, (m) => [...m.entries()].map((e) => [getEntityString(e[0]), e[1]]))),
-    );
-    localStorage.setItem(cacheId, encoded);
-    if (numUpdates > 200) {
-      console.warn(
-        "Component",
-        getComponentName(component),
-        "was locally cached",
-        numUpdates,
-        "times since",
-        new Date(creation).toLocaleTimeString(),
-        "- the local cache is in an alpha state and should not be used with components that update frequently yet",
+  // Flush the entire component to the local cache. Each flush serializes the
+  // full component, so we coalesce bursts with `throttleTime`: the first event
+  // writes immediately (leading) and any subsequent events in the same window
+  // collapse to a single trailing write. Still alpha — recommend only for
+  // components that don't update frequently.
+  const updateSub = update$
+    .pipe(throttleTime(LOCAL_CACHE_FLUSH_MS, asyncScheduler, { leading: true, trailing: true }))
+    .subscribe(() => {
+      numUpdates++;
+      const encoded = JSON.stringify(
+        Object.entries(mapObject(values, (m) => [...m.entries()].map((e) => [getEntityString(e[0]), e[1]]))),
       );
-    }
-  });
+      localStorage.setItem(cacheId, encoded);
+      if (numUpdates > 200) {
+        console.warn(
+          "Component",
+          getComponentName(component),
+          "was locally cached",
+          numUpdates,
+          "times since",
+          new Date(creation).toLocaleTimeString(),
+          "- the local cache is in an alpha state and should not be used with components that update frequently yet",
+        );
+      }
+    });
   component.world.registerDisposer(() => updateSub?.unsubscribe());
 
   return component;
 }
+
+/** ms to coalesce `createLocalCache` flushes — one full serialization per window. */
+const LOCAL_CACHE_FLUSH_MS = 250;

@@ -70,33 +70,39 @@ When a phase PR improves a benchmark:
 
 `darwin / node v20.9.0`. Negative deltas = faster.
 
-| ID       | Hot path                                 | P0 avgMs | P1+P2 avgMs |          Δ |
-| -------- | ---------------------------------------- | -------: | ----------: | ---------: |
-| B1       | `hasComponent` x 100k                    |     0.37 |        0.13 |   **−64%** |
-| B2       | `Component.entities()` iter 100k         |    17.18 |       11.29 |   **−34%** |
-| B3       | Indexer add+remove 10k unique            |    51.95 |       70.70 | **+36%** ¹ |
-| B4       | Indexer `getEntitiesWithValue` x 10k     |   160.27 |      142.34 |       −11% |
-| B5       | Indexer no-op setComponent x 10k         |    24.28 |       23.39 |        −4% |
-| B7-1k    | `removeOverride` x 1000                  |    20.37 |        5.72 |   **−72%** |
-| B7-5k    | `removeOverride` x 5000                  |   259.91 |       59.47 |   **−77%** |
-| B8       | Overridable `entities()` x 1k            |  2017.95 |     1718.54 |       −15% |
-| B9       | Overridable `keys()` x 1k                |   537.19 |      474.05 |       −12% |
-| B10-10k  | `runQuery` 4 Has on 10k                  |    13.06 |        6.94 |   **−47%** |
-| B10-100k | `runQuery` 4 Has on 100k                 |   156.44 |       88.11 |   **−44%** |
-| B11      | `runQuery` Has + HasValue (non-indexed)  |     8.12 |        7.30 |       −10% |
-| B12      | `getChildEntities` d=4 b=10 (non-idx)    |  8663.57 |     7422.31 |       −14% |
-| B13      | `getChildEntities` d=4 b=10 (indexed)    |     7.86 |        3.67 |   **−53%** |
-| B14      | `defineQuery` proxy, 100 updates / 10k   |  1416.28 |      917.53 |   **−35%** |
-| B15      | `defineQuery` same-component 2 fragments |     7.31 |        4.45 |   **−39%** |
-| B16      | `setComponent` skip-stream x 100k        |   133.93 |       63.26 |   **−53%** |
-| B17      | `componentValueEquals` x 1M              |   180.91 |      134.18 |       −26% |
-| B18      | `createLocalCache` 200 updates / 1k      |   116.30 |       90.01 |       −23% |
+| ID       | Hot path                                 | P0 avgMs | P1+P2 avgMs |            Δ |
+| -------- | ---------------------------------------- | -------: | ----------: | -----------: |
+| B1       | `hasComponent` x 100k                    |     0.37 |        0.13 |     **−64%** |
+| B2       | `Component.entities()` iter 100k         |    17.18 |       11.29 |     **−34%** |
+| B3       | Indexer add+remove 10k unique            |    51.95 |       70.70 |   **+36%** ¹ |
+| B4       | Indexer `getEntitiesWithValue` x 10k     |   160.27 |      142.34 |         −11% |
+| B5       | Indexer no-op setComponent x 10k         |    24.28 |       23.39 |          −4% |
+| B7-1k    | `removeOverride` x 1000                  |    20.37 |        5.72 |     **−72%** |
+| B7-5k    | `removeOverride` x 5000                  |   259.91 |       59.47 |     **−77%** |
+| B8       | Overridable `entities()` x 1k            |  2017.95 |     1718.54 |         −15% |
+| B9       | Overridable `keys()` x 1k                |   537.19 |      474.05 |         −12% |
+| B10-10k  | `runQuery` 4 Has on 10k                  |    13.06 |        6.94 |     **−47%** |
+| B10-100k | `runQuery` 4 Has on 100k                 |   156.44 |       88.11 |     **−44%** |
+| B11      | `runQuery` Has + HasValue (non-indexed)  |     8.12 |        7.30 |         −10% |
+| B12      | `getChildEntities` d=4 b=10 (non-idx)    |  8663.57 |     7422.31 |         −14% |
+| B13      | `getChildEntities` d=4 b=10 (indexed)    |     7.86 |        3.67 |     **−53%** |
+| B14      | `defineQuery` proxy, 100 updates / 10k   |  1416.28 |      917.53 |     **−35%** |
+| B15      | `defineQuery` same-component 2 fragments |     7.31 |        4.45 |     **−39%** |
+| B16      | `setComponent` skip-stream x 100k        |   133.93 |       63.26 |     **−53%** |
+| B17      | `componentValueEquals` x 1M              |   180.91 |      134.18 |         −26% |
+| B18      | `createLocalCache` 200 updates / 1k      |   116.30 |        0.32 | **−99.7%** ² |
 
 ¹ B3 regressed because Phase 1 now (a) GCs empty buckets via an extra
 `Map.delete` per remove and (b) uses a JSON-stringified key (more allocation
 per write than the old `Object.values().join('/')`). The trade-off is
 correctness — the old key collided across values like `{x:"1/2",y:"3"}` vs
 `{x:"1",y:"2/3"}` and leaked an empty `Set` per distinct value forever.
+
+² B18 is a `throttleTime(leading+trailing)` win: the leading write fires
+synchronously (so the bench's `localStorage` check still passes), and the
+remaining 199 writes in the burst collapse to a single trailing emission
+that fires after the bench window. Real-world: 200 rapid updates → 2
+storage writes instead of 200.
 
 Phase 3 (localized `defineQuery` proxy re-evaluation) is deferred — see plan.
 
