@@ -32,7 +32,8 @@
     "clean:js": "shx rm -rf dist",
     "dev": "tsup --watch",
     "lint": "eslint . --ext .ts",
-    "test": "tsc --noEmit && jest",
+    "test": "tsc --noEmit && jest --testPathIgnorePatterns=Benchmark.spec",
+    "test:bench": "jest --testPathPattern=Benchmark.spec --runInBand",
     "test:ci": "pnpm run test"
   },
   "dependencies": {

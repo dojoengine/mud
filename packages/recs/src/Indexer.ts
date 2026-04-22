@@ -21,14 +21,33 @@ export function createIndexer<S extends Schema, M extends Metadata, T = unknown>
   component: Component<S, M, T>,
 ): Indexer<S, M, T> {
   const valueToEntities = new Map<string, Set<EntitySymbol>>();
+  // Stable, schema-ordered keys built once per indexer.
+  const schemaKeys = Object.keys(component.schema);
 
   function getEntitiesWithValue(value: ComponentValue<S, T>) {
     const entities = valueToEntities.get(getValueKey(value));
-    return entities ? new Set([...entities].map(getEntityString)) : new Set<Entity>();
+    const result = new Set<Entity>();
+    if (!entities) return result;
+    for (const e of entities) result.add(getEntityString(e));
+    return result;
   }
 
+  // Schema-ordered + JSON-encoded segments separated by U+0001 (a control char
+  // that cannot appear in a valid JSON-encoded value). Eliminates collisions
+  // like `{x:"1/2",y:"3"}` vs `{x:"1",y:"2/3"}` and stable across object key
+  // insertion order.
   function getValueKey(value: ComponentValue<S, T>): string {
-    return Object.values(value).join("/");
+    if (schemaKeys.length === 1) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return JSON.stringify((value as any)[schemaKeys[0]]);
+    }
+    let key = "";
+    for (let i = 0; i < schemaKeys.length; i++) {
+      if (i > 0) key += "\u0001";
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      key += JSON.stringify((value as any)[schemaKeys[i]]);
+    }
+    return key;
   }
 
   function add(entity: EntitySymbol, value: ComponentValue<S, T> | undefined) {
@@ -48,6 +67,9 @@ export function createIndexer<S extends Schema, M extends Metadata, T = unknown>
     const entitiesWithValue = valueToEntities.get(valueKey);
     if (!entitiesWithValue) return;
     entitiesWithValue.delete(entity);
+    // GC empty buckets — without this, components with many unique values
+    // (e.g. positions) leak the bucket Map entry forever.
+    if (entitiesWithValue.size === 0) valueToEntities.delete(valueKey);
   }
 
   // Initial indexing
@@ -58,11 +80,16 @@ export function createIndexer<S extends Schema, M extends Metadata, T = unknown>
 
   // Keeping index up to date
   const subscription = component.update$.subscribe(({ entity, value }) => {
+    // Skip churn when the value didn't actually change (common during
+    // re-hydration). Cheaper than a re-bucket for stable values.
+    const [next, prev] = value;
+    if (next && prev && getValueKey(next) === getValueKey(prev)) return;
+
     // Remove from previous location
-    remove(getEntitySymbol(entity), value[1]);
+    remove(getEntitySymbol(entity), prev);
 
     // Add to new location
-    add(getEntitySymbol(entity), value[0]);
+    add(getEntitySymbol(entity), next);
   });
 
   component.world.registerDisposer(() => subscription?.unsubscribe());

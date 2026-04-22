@@ -36,10 +36,15 @@ export function createWorld() {
   }
 
   function dispose(namespace?: string) {
-    for (const [, disposer] of disposers.filter((d) => !namespace || d[0] === namespace)) {
-      disposer();
+    if (namespace == null) {
+      for (const [, disposer] of disposers) disposer();
+      disposers = [];
+      return;
     }
-    disposers = disposers.filter((d) => namespace && d[0] !== namespace);
+    for (const [ns, disposer] of disposers) {
+      if (ns === namespace) disposer();
+    }
+    disposers = disposers.filter(([ns]) => ns !== namespace);
   }
 
   function registerDisposer(disposer: () => void, namespace = "") {

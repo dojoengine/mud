@@ -271,5 +271,116 @@ describe("Component", () => {
       });
       expect(spy).toHaveBeenCalledTimes(3);
     });
+
+    it("removeOverride: stays correct with many overrides on a single entity (per-entity index)", () => {
+      const Position = defineComponent(world, { x: Type.Number, y: Type.Number });
+      const entity = createEntity(world);
+      setComponent(Position, entity, { x: 0, y: 0 });
+
+      const Overridable = overridableComponent(Position);
+
+      const N = 1000;
+      for (let i = 0; i < N; i++) {
+        Overridable.addOverride(`o-${i}`, { entity, value: { x: i, y: i } });
+      }
+      expect(getComponentValue(Overridable, entity)).toEqual({ x: N - 1, y: N - 1 });
+
+      // Remove non-top override; the highest remaining nonce still wins.
+      Overridable.removeOverride(`o-${N - 1}`);
+      expect(getComponentValue(Overridable, entity)).toEqual({ x: N - 2, y: N - 2 });
+
+      // Remove a middle override; the top override is still the active one.
+      Overridable.removeOverride(`o-${500}`);
+      expect(getComponentValue(Overridable, entity)).toEqual({ x: N - 2, y: N - 2 });
+
+      // Remove all remaining; falls back to the source value.
+      for (let i = 0; i < N - 1; i++) {
+        if (i === 500) continue;
+        Overridable.removeOverride(`o-${i}`);
+      }
+      expect(getComponentValue(Overridable, entity)).toEqual({ x: 0, y: 0 });
+
+      // Removing an unknown override id is a no-op.
+      expect(() => Overridable.removeOverride("nope")).not.toThrow();
+    });
+
+    it("setComponent works directly on an overridable component (Map-proxy fix)", () => {
+      // Regression: the per-key Map proxy returned unbound Map.prototype.set,
+      // so any direct write threw `Method Map.prototype.set called on
+      // incompatible receiver #<Map>`.
+      const Position = defineComponent(world, { x: Type.Number, y: Type.Number });
+      const Overridable = overridableComponent(Position);
+      const entity = createEntity(world);
+
+      expect(() => setComponent(Overridable, entity, { x: 7, y: 8 })).not.toThrow();
+      expect(getComponentValue(Overridable, entity)).toEqual({ x: 7, y: 8 });
+      // The write went through to the source map, so reads on the source agree.
+      expect(getComponentValue(Position, entity)).toEqual({ x: 7, y: 8 });
+    });
+
+    it("preserves a null override on a key (proxy.get respects 'in' over '!= null')", () => {
+      // Regression: the per-key proxy used `!= null`, which silently fell back
+      // to the source value when a partial override explicitly set null.
+      const Position = defineComponent(world, { x: Type.Number, y: Type.OptionalNumber });
+      const entity = createEntity(world);
+      setComponent(Position, entity, { x: 1, y: 2 });
+
+      const Overridable = overridableComponent(Position);
+      Overridable.addOverride("clearY", {
+        entity,
+        // null override on `y`; x should fall through to source.
+        value: { y: null as unknown as undefined },
+      });
+
+      // y in proxy reflects the override (null), not the source value (2).
+      expect(Overridable.values.y.get(getEntitySymbol(entity))).toBeNull();
+      // x falls through to source.
+      expect(Overridable.values.x.get(getEntitySymbol(entity))).toEqual(1);
+    });
+
+    it("entities() yields each entity exactly once even when override and target overlap", () => {
+      const Position = defineComponent(world, { x: Type.Number, y: Type.Number });
+      const e1 = createEntity(world);
+      const e2 = createEntity(world);
+      setComponent(Position, e1, { x: 1, y: 1 });
+      setComponent(Position, e2, { x: 2, y: 2 });
+
+      const Overridable = overridableComponent(Position);
+      // Add an override for an entity that already exists in the source map.
+      Overridable.addOverride("dup", { entity: e1, value: { x: 9, y: 9 } });
+      // And one for an override-only entity.
+      Overridable.addOverride("only", { entity: "999" as Entity, value: { x: 0, y: 0 } });
+
+      const seen = new Map<Entity, number>();
+      for (const e of Overridable.entities()) {
+        seen.set(e, (seen.get(e) ?? 0) + 1);
+      }
+
+      expect(seen.get(e1)).toBe(1);
+      expect(seen.get(e2)).toBe(1);
+      expect(seen.get("999" as Entity)).toBe(1);
+      expect(seen.size).toBe(3);
+    });
+
+    it("values[key].keys() excludes overrides that don't define that schema key", () => {
+      const Position = defineComponent(world, { x: Type.Number, y: Type.Number });
+      const e1 = createEntity(world);
+      setComponent(Position, e1, { x: 1, y: 1 });
+
+      const Overridable = overridableComponent(Position);
+      // Partial override — sets x but not y, on an entity not yet in the source.
+      Overridable.addOverride("xOnly", { entity: "111" as Entity, value: { x: 7 } });
+
+      const xKeys = new Set(Overridable.values.x.keys());
+      const yKeys = new Set(Overridable.values.y.keys());
+
+      // x partial override surfaces in the x key set.
+      expect(xKeys.has(getEntitySymbol("111" as Entity))).toBe(true);
+      // y was not set in the override, so the override entity is NOT in y's keys.
+      expect(yKeys.has(getEntitySymbol("111" as Entity))).toBe(false);
+      // Source entity in both.
+      expect(xKeys.has(getEntitySymbol(e1))).toBe(true);
+      expect(yKeys.has(getEntitySymbol(e1))).toBe(true);
+    });
   });
 });

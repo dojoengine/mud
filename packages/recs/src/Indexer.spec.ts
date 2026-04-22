@@ -181,6 +181,40 @@ describe("Indexer", () => {
       setComponent(PositionIndexer, entity1, { x: 2, y: 2 });
       expect(getEntitiesWithValue(PositionIndexer, { x: 1, y: 2 })).toEqual(new Set([entity2, entity3]));
     });
+
+    it("does not collide on values that share characters", () => {
+      // Regression: previous getValueKey used `Object.values(value).join('/')`,
+      // so {x:'1/2',y:'3'} and {x:'1',y:'2/3'} produced the same key.
+      const Position = defineComponent(world, { x: Type.String, y: Type.String }, { indexed: true });
+      const eA = createEntity(world, [withValue(Position, { x: "1/2", y: "3" })]);
+      const eB = createEntity(world, [withValue(Position, { x: "1", y: "2/3" })]);
+
+      expect(getEntitiesWithValue(Position, { x: "1/2", y: "3" })).toEqual(new Set([eA]));
+      expect(getEntitiesWithValue(Position, { x: "1", y: "2/3" })).toEqual(new Set([eB]));
+    });
+
+    it("returns a fresh Set on each call (callers may mutate it)", () => {
+      const Position = defineComponent(world, { x: Type.Number, y: Type.Number }, { indexed: true });
+      const entity1 = createEntity(world, [withValue(Position, { x: 1, y: 2 })]);
+
+      const a = getEntitiesWithValue(Position, { x: 1, y: 2 });
+      const b = getEntitiesWithValue(Position, { x: 1, y: 2 });
+      expect(a).not.toBe(b);
+      expect(a).toEqual(new Set([entity1]));
+      a.clear();
+      expect(b).toEqual(new Set([entity1]));
+    });
+
+    it("returns an empty Set after the matching entity moves to a different value", () => {
+      // Regression: previous remove() left empty buckets in the index Map,
+      // a memory leak for components with many unique values.
+      const Position = defineComponent(world, { x: Type.Number, y: Type.Number }, { indexed: true });
+      const e = createEntity(world, [withValue(Position, { x: 1, y: 2 })]);
+      expect(getEntitiesWithValue(Position, { x: 1, y: 2 })).toEqual(new Set([e]));
+      setComponent(Position, e, { x: 5, y: 5 });
+      expect(getEntitiesWithValue(Position, { x: 1, y: 2 })).toEqual(new Set());
+      expect(getEntitiesWithValue(Position, { x: 5, y: 5 })).toEqual(new Set([e]));
+    });
   });
 
   describe("overridableComponent", () => {
