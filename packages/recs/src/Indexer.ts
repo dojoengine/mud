@@ -3,6 +3,16 @@ import { getEntityString, getEntitySymbol } from "./Entity";
 import { Component, ComponentValue, Entity, EntitySymbol, Indexer, Metadata, Schema } from "./types";
 
 /**
+ * `JSON.stringify` replacer that converts BigInts to their decimal string.
+ * Used by the indexer's `getValueKey` so BigInt fields (very common in
+ * Dojo/Eternum components — entity ids, token amounts) don't crash the first
+ * write. Collision-safe within one schema because every field has a fixed Type.
+ */
+function bigIntReplacer(_key: string, value: unknown): unknown {
+  return typeof value === "bigint" ? value.toString() : value;
+}
+
+/**
  * Create an indexed component from a given component.
  *
  * @remarks
@@ -35,17 +45,19 @@ export function createIndexer<S extends Schema, M extends Metadata, T = unknown>
   // Schema-ordered + JSON-encoded segments separated by U+0001 (a control char
   // that cannot appear in a valid JSON-encoded value). Eliminates collisions
   // like `{x:"1/2",y:"3"}` vs `{x:"1",y:"2/3"}` and stable across object key
-  // insertion order.
+  // insertion order. BigInt handled via a replacer because
+  // `JSON.stringify(1n)` throws `TypeError: Do not know how to serialize a
+  // BigInt` — relevant for any Dojo/Eternum BigInt-keyed component.
   function getValueKey(value: ComponentValue<S, T>): string {
     if (schemaKeys.length === 1) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return JSON.stringify((value as any)[schemaKeys[0]]);
+      return JSON.stringify((value as any)[schemaKeys[0]], bigIntReplacer);
     }
     let key = "";
     for (let i = 0; i < schemaKeys.length; i++) {
       if (i > 0) key += "\u0001";
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      key += JSON.stringify((value as any)[schemaKeys[i]]);
+      key += JSON.stringify((value as any)[schemaKeys[i]], bigIntReplacer);
     }
     return key;
   }

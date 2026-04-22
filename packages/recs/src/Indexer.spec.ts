@@ -182,6 +182,26 @@ describe("Indexer", () => {
       expect(getEntitiesWithValue(PositionIndexer, { x: 1, y: 2 })).toEqual(new Set([entity2, entity3]));
     });
 
+    it("handles BigInt fields without crashing on JSON.stringify", () => {
+      // Regression: Phase 1 replaced Object.values().join('/') with JSON.stringify,
+      // which throws on BigInt. Common for Dojo/Eternum indexed components
+      // (entity ids, token amounts, felt252 addresses).
+      const Guild = defineComponent(world, { guild_id: Type.BigInt, member: Type.BigInt }, { indexed: true });
+      const gid = 0xdeadbeefcafebabeen;
+      const member = 0x1234567890abcdefn;
+      const eA = createEntity(world, [withValue(Guild, { guild_id: gid, member })]);
+      const eB = createEntity(world, [withValue(Guild, { guild_id: gid, member: 42n })]);
+
+      expect(getEntitiesWithValue(Guild, { guild_id: gid, member })).toEqual(new Set([eA]));
+      expect(getEntitiesWithValue(Guild, { guild_id: gid, member: 42n })).toEqual(new Set([eB]));
+    });
+
+    it("handles BigIntArray fields", () => {
+      const Trade = defineComponent(world, { id: Type.Number, amounts: Type.BigIntArray }, { indexed: true });
+      const e = createEntity(world, [withValue(Trade, { id: 1, amounts: [100n, 200n] })]);
+      expect(getEntitiesWithValue(Trade, { id: 1, amounts: [100n, 200n] })).toEqual(new Set([e]));
+    });
+
     it("does not collide on values that share characters", () => {
       // Regression: previous getValueKey used `Object.values(value).join('/')`,
       // so {x:'1/2',y:'3'} and {x:'1',y:'2/3'} produced the same key.

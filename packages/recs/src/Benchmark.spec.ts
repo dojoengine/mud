@@ -871,6 +871,37 @@ describe("B19-B23 Eternum-shape", () => {
       { iterations: 50 },
     );
   });
+
+  test("B24: 500 BigInt-indexed Guild entities, 1k HasValue(guild_id) lookups", () => {
+    const world = createWorld();
+    // Eternum pattern: Guild is indexed on BigInt fields (felt252 ids).
+    const Guild = defineComponent(
+      world,
+      { guild_id: Type.BigInt, member_count: Type.Number, name: Type.BigInt },
+      { indexed: true },
+    );
+    const guildIds: bigint[] = [];
+    for (let i = 0; i < 500; i++) {
+      const e = createEntity(world);
+      const gid = BigInt("0x" + (0xdeadbeefcafebabe0000n + BigInt(i)).toString(16));
+      setComponent(Guild, e, { guild_id: gid, member_count: i % 100, name: BigInt(i * 13) });
+      guildIds.push(gid);
+    }
+    bench(
+      "B24",
+      "Indexed Guild (3 BigInt/Number fields) x 1k HasValue lookups",
+      () => {
+        for (let i = 0; i < 1000; i++) {
+          const g = guildIds[i % guildIds.length];
+          runQuery([
+            Has(Guild),
+            HasValue(Guild, { guild_id: g, member_count: i % 100, name: BigInt((i % guildIds.length) * 13) }),
+          ]);
+        }
+      },
+      { iterations: 5 },
+    );
+  });
 });
 
 // ---------------------------------------------------------------------------
