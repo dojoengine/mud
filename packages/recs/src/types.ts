@@ -13,9 +13,16 @@ export type Entity = Opaque<string, "Entity">;
 /**
  * Used to define the schema of a {@link Component}.
  * Uses {@link Type} enum to be able to access the component type in JavaScript as well as have TypeScript type checks.
+ *
+ * @remarks
+ * Schemas may be nested — a field's value can be another `Schema` object
+ * (e.g. a sub-struct like Dojo/Eternum's `WorldConfig.season_addresses_config`).
+ * Nested fields are stored as a single opaque object under their top-level key
+ * in the component's value Map; query fragments like `HasValue` deep-compare
+ * nested objects via {@link componentValueEquals}.
  */
 export type Schema = {
-  [key: string]: Type;
+  [key: string]: Type | Schema;
 };
 
 /**
@@ -54,9 +61,16 @@ export type ValueType<T = unknown> = {
 
 /**
  * Used to infer the TypeScript type of a component value corresponding to a given {@link Schema}.
+ *
+ * @remarks
+ * Recurses on nested {@link Schema} sub-objects so Dojo-style nested
+ * schemas (e.g. `WorldConfig.season_addresses_config`) type-check correctly.
  */
 export type ComponentValue<S extends Schema = Schema, T = unknown> = {
-  [key in keyof S]: ValueType<T>[S[key]];
+  [key in keyof S]: S[key] extends Schema
+    ? ComponentValue<S[key], T>
+    : // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      ValueType<T>[S[key] extends keyof ValueType<T> ? S[key] : any];
 };
 
 /**
@@ -73,7 +87,15 @@ export type ComponentUpdate<S extends Schema = Schema, T = unknown> = {
  */
 export interface Component<S extends Schema = Schema, M extends Metadata = Metadata, T = unknown> {
   id: string;
-  values: { [key in keyof S]: Map<EntitySymbol, ValueType<T>[S[key]]> };
+  values: {
+    [key in keyof S]: Map<
+      EntitySymbol,
+      S[key] extends Schema
+        ? ComponentValue<S[key], T>
+        : // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          ValueType<T>[S[key] extends keyof ValueType<T> ? S[key] : any]
+    >;
+  };
   schema: S;
   metadata: M;
   entities: () => IterableIterator<Entity>;

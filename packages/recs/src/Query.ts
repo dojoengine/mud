@@ -2,11 +2,11 @@ import { filterNullish } from "@latticexyz/utils";
 import { observable, ObservableSet } from "mobx";
 import { concat, concatMap, filter, from, map, merge, Observable, of, share } from "rxjs";
 import {
-  componentValueEquals,
   getComponentEntities,
   getComponentValue,
   getEntitiesWithValue,
   hasComponent,
+  partialValueEquals,
 } from "./Component";
 import { UpdateType, Type } from "./constants";
 import {
@@ -174,8 +174,10 @@ function passesQueryFragment<T extends Schema>(entity: Entity, fragment: EntityQ
   }
 
   if (fragment.type === QueryFragmentType.HasValue) {
-    // Entity must have the given component value
-    return componentValueEquals(fragment.value, getComponentValue(fragment.component, entity));
+    // Read only the keys present in `fragment.value` instead of materializing
+    // the full component value (a 216-field Resource lookup goes from 216
+    // Map.get to N where N = keys in the partial — usually 1).
+    return partialValueEquals(fragment.component, entity, fragment.value);
   }
 
   if (fragment.type === QueryFragmentType.Not) {
@@ -184,8 +186,8 @@ function passesQueryFragment<T extends Schema>(entity: Entity, fragment: EntityQ
   }
 
   if (fragment.type === QueryFragmentType.NotValue) {
-    // Entity must not have the given component value
-    return !componentValueEquals(fragment.value, getComponentValue(fragment.component, entity));
+    // Same partial-key fast path as HasValue.
+    return !partialValueEquals(fragment.component, entity, fragment.value);
   }
 
   throw new Error("Unknown query fragment");
@@ -294,11 +296,54 @@ export function getChildEntities(
   const directChildEntities = getEntitiesWithValue(component, { value: entity });
   if (depth === 1) return directChildEntities;
 
-  const indirectChildEntities = [...directChildEntities]
-    .map((childEntity) => [...getChildEntities(childEntity, component, depth - 1)])
-    .flat();
+  const result = new Set<Entity>(directChildEntities);
+  for (const childEntity of directChildEntities) {
+    for (const grandchild of getChildEntities(childEntity, component, depth - 1)) {
+      result.add(grandchild);
+    }
+  }
+  return result;
+}
 
-  return new Set([...directChildEntities, ...indirectChildEntities]);
+/**
+ * Per-call cache for child-entity lookups. Keyed by `${componentId}:${depth}`
+ * outer + entity inner. Lets `runQuery` short-circuit shared sub-walks during a
+ * single ProxyExpand evaluation.
+ *
+ * @internal
+ */
+export type ChildEntitiesCache = Map<string, Map<Entity, Set<Entity>>>;
+
+function getChildEntitiesCached(
+  entity: Entity,
+  component: Component<{ value: Type.Entity }>,
+  depth: number,
+  cache: ChildEntitiesCache,
+): Set<Entity> {
+  if (depth === 0) return new Set();
+  const cacheKey = `${component.id}:${depth}`;
+  let perEntity = cache.get(cacheKey);
+  if (!perEntity) {
+    perEntity = new Map();
+    cache.set(cacheKey, perEntity);
+  }
+  const cached = perEntity.get(entity);
+  if (cached) return cached;
+
+  const directChildEntities = getEntitiesWithValue(component, { value: entity });
+  if (depth === 1) {
+    perEntity.set(entity, directChildEntities);
+    return directChildEntities;
+  }
+
+  const result = new Set<Entity>(directChildEntities);
+  for (const childEntity of directChildEntities) {
+    for (const grandchild of getChildEntitiesCached(childEntity, component, depth - 1, cache)) {
+      result.add(grandchild);
+    }
+  }
+  perEntity.set(entity, result);
+  return result;
 }
 
 /**
@@ -317,9 +362,13 @@ export function getChildEntities(
  * @returns Set of entities matching the query fragments.
  */
 export function runQuery(fragments: QueryFragment[], initialSet?: Set<Entity>): Set<Entity> {
-  let entities: Set<Entity> | undefined = initialSet ? new Set([...initialSet]) : undefined; // Copy to a fresh set because it will be modified in place
+  // Set ctor accepts iterables; the spread was an unnecessary intermediate Array.
+  let entities: Set<Entity> | undefined = initialSet ? new Set(initialSet) : undefined;
   let proxyRead: ProxyReadQueryFragment | undefined = undefined;
   let proxyExpand: ProxyExpandQueryFragment | undefined = undefined;
+  // Per-call cache for getChildEntities so shared proxy ancestors aren't
+  // re-walked for every parent (the dominant cost in deep ProxyExpand).
+  const childCache: ChildEntitiesCache = new Map();
 
   // Process fragments
   for (let i = 0; i < fragments.length; i++) {
@@ -338,20 +387,32 @@ export function runQuery(fragments: QueryFragment[], initialSet?: Set<Entity>): 
       // Create the first interim result
       entities =
         fragment.type === QueryFragmentType.Has
-          ? new Set([...getComponentEntities(fragment.component)])
+          ? new Set(getComponentEntities(fragment.component))
           : getEntitiesWithValue(fragment.component, fragment.value);
 
       // Add entity's children up to the specified depth if proxy expand is active
       if (proxyExpand && proxyExpand.depth > 0) {
-        for (const entity of [...entities]) {
-          for (const childEntity of getChildEntities(entity, proxyExpand.component, proxyExpand.depth)) {
+        // Snapshot once, then apply additions after, so children added by one
+        // parent aren't re-walked as parents themselves.
+        const seeds = Array.from(entities);
+        for (const entity of seeds) {
+          for (const childEntity of getChildEntitiesCached(
+            entity,
+            proxyExpand.component,
+            proxyExpand.depth,
+            childCache,
+          )) {
             entities.add(childEntity);
           }
         }
       }
     } else {
-      // There already is an interim result, apply the current fragment
-      for (const entity of [...entities]) {
+      // There already is an interim result, apply the current fragment.
+      // Iterate the live Set; collect mutations and apply once the loop ends so
+      // we avoid copying the full set on every fragment.
+      const toDelete: Entity[] = [];
+      const toAdd: Entity[] = [];
+      for (const entity of entities) {
         // Branch 1: Simple / check if the current entity passes the query fragment
         let passes = passesQueryFragment(entity, fragment);
 
@@ -360,12 +421,12 @@ export function runQuery(fragments: QueryFragment[], initialSet?: Set<Entity>): 
           passes = passesQueryFragmentProxy(entity, fragment, proxyRead) ?? passes;
         }
 
-        // If the entity didn't pass the query fragment, remove it from the interim set
-        if (!passes) entities.delete(entity);
+        // If the entity didn't pass the query fragment, mark it for removal.
+        if (!passes) toDelete.push(entity);
 
         // Branch 3: Proxy downwards / run the query fragments on child entities if proxy expand is active
         if (proxyExpand && proxyExpand.depth > 0) {
-          const childEntities = getChildEntities(entity, proxyExpand.component, proxyExpand.depth);
+          const childEntities = getChildEntitiesCached(entity, proxyExpand.component, proxyExpand.depth, childCache);
           for (const childEntity of childEntities) {
             // Add the child entity if it passes the direct check
             // or if a proxy read is active and it passes the proxy read check
@@ -373,10 +434,12 @@ export function runQuery(fragments: QueryFragment[], initialSet?: Set<Entity>): 
               passesQueryFragment(childEntity, fragment) ||
               (proxyRead && proxyRead.depth > 0 && passesQueryFragmentProxy(childEntity, fragment, proxyRead))
             )
-              entities.add(childEntity);
+              toAdd.push(childEntity);
           }
         }
       }
+      for (const e of toDelete) entities.delete(e);
+      for (const e of toAdd) entities.add(e);
     }
   }
 
@@ -429,81 +492,105 @@ export function defineQuery(
   const containsProxy =
     fragments.findIndex((v) => [QueryFragmentType.ProxyExpand, QueryFragmentType.ProxyRead].includes(v.type)) !== -1;
 
-  const internal$ = merge(...fragments.map((f) => f.component.update$)) // Combine all component update streams accessed accessed in this query
-    .pipe(
-      containsProxy // Query contains proxies
-        ? concatMap((update) => {
-            // If the query contains proxy read or expand fragments, entities up or down the proxy chain might match due to this update.
-            // We have to run the entire query again and compare the result.
-            // TODO: We might be able to make this more efficient by first computing the set of entities that are potentially touched by this update
-            // and then only rerun the query on this set.
-            const newMatchingSet = runQuery(fragments, options?.initialSet);
-            const updates: (ComponentUpdate & { type: UpdateType })[] = [];
+  // Dedupe component update streams: a query like
+  // `[Has(Pos), NotValue(Pos, …)]` previously merged Pos.update$ twice and
+  // processed each emission twice.
+  const uniqueComponentStreams: Observable<ComponentUpdate>[] = [];
+  const seenComponents = new Set<string>();
+  for (const f of fragments) {
+    if (seenComponents.has(f.component.id)) continue;
+    seenComponents.add(f.component.id);
+    uniqueComponentStreams.push(f.component.update$);
+  }
 
-            for (const previouslyMatchingEntity of matching) {
-              // Entity matched before but doesn't match now
-              if (!newMatchingSet.has(previouslyMatchingEntity)) {
-                matching.delete(previouslyMatchingEntity);
-                updates.push({
-                  entity: previouslyMatchingEntity,
-                  type: UpdateType.Exit,
-                  component: update.component,
-                  value: [undefined, undefined],
-                });
-              }
+  // Pre-bucket entity-query fragments by component id so the per-update path
+  // can look up "fragments touching this component" in O(1) instead of
+  // re-filtering the full fragments array on every emission.
+  const fragmentsByComponentId = new Map<string, EntityQueryFragment[]>();
+  for (const f of fragments) {
+    if (isSettingFragment(f)) continue;
+    let bucket = fragmentsByComponentId.get(f.component.id);
+    if (!bucket) {
+      bucket = [];
+      fragmentsByComponentId.set(f.component.id, bucket);
+    }
+    bucket.push(f as EntityQueryFragment);
+  }
+
+  const internal$ = merge(...uniqueComponentStreams).pipe(
+    containsProxy // Query contains proxies
+      ? concatMap((update) => {
+          // If the query contains proxy read or expand fragments, entities up or down the proxy chain might match due to this update.
+          // We have to run the entire query again and compare the result.
+          // TODO: We might be able to make this more efficient by first computing the set of entities that are potentially touched by this update
+          // and then only rerun the query on this set.
+          const newMatchingSet = runQuery(fragments, options?.initialSet);
+          const updates: (ComponentUpdate & { type: UpdateType })[] = [];
+
+          for (const previouslyMatchingEntity of matching) {
+            // Entity matched before but doesn't match now
+            if (!newMatchingSet.has(previouslyMatchingEntity)) {
+              matching.delete(previouslyMatchingEntity);
+              updates.push({
+                entity: previouslyMatchingEntity,
+                type: UpdateType.Exit,
+                component: update.component,
+                value: [undefined, undefined],
+              });
             }
+          }
 
-            for (const matchingEntity of newMatchingSet) {
-              if (matching.has(matchingEntity)) {
-                // Entity matched before and still matches
-                updates.push({
-                  entity: matchingEntity,
-                  type: UpdateType.Update,
-                  component: update.component,
-                  value: [getComponentValue(update.component, matchingEntity), undefined],
-                });
-              } else {
-                // Entity didn't match before but matches now
-                matching.add(matchingEntity);
-                updates.push({
-                  entity: matchingEntity,
-                  type: UpdateType.Enter,
-                  component: update.component,
-                  value: [getComponentValue(update.component, matchingEntity), undefined],
-                });
-              }
+          for (const matchingEntity of newMatchingSet) {
+            if (matching.has(matchingEntity)) {
+              // Entity matched before and still matches
+              updates.push({
+                entity: matchingEntity,
+                type: UpdateType.Update,
+                component: update.component,
+                value: [getComponentValue(update.component, matchingEntity), undefined],
+              });
+            } else {
+              // Entity didn't match before but matches now
+              matching.add(matchingEntity);
+              updates.push({
+                entity: matchingEntity,
+                type: UpdateType.Enter,
+                component: update.component,
+                value: [getComponentValue(update.component, matchingEntity), undefined],
+              });
             }
+          }
 
-            return of(...updates);
-          })
-        : // Query does not contain proxies
-          map((update) => {
-            if (matching.has(update.entity)) {
-              // If this entity matched the query before, check if it still matches it
-              // Find fragments accessign this component (linear search is fine since the number fragments is likely small)
-              const relevantFragments = fragments.filter((f) => f.component.id === update.component.id);
-              const pass = relevantFragments.every((f) => passesQueryFragment(update.entity, f as EntityQueryFragment)); // We early return if the query contains proxies
+          return of(...updates);
+        })
+      : // Query does not contain proxies
+        map((update) => {
+          if (matching.has(update.entity)) {
+            // If this entity matched the query before, check if it still matches it.
+            // Use the pre-bucketed list to avoid `filter` on every emission.
+            const relevantFragments = fragmentsByComponentId.get(update.component.id) ?? [];
+            const pass = relevantFragments.every((f) => passesQueryFragment(update.entity, f)); // We early return if the query contains proxies
 
-              if (pass) {
-                // Entity passed before and still passes, forward update
-                return { ...update, type: UpdateType.Update };
-              } else {
-                // Entity passed before but not anymore, forward update and exit
-                matching.delete(update.entity);
-                return { ...update, type: UpdateType.Exit };
-              }
-            }
-
-            // This entity didn't match before, check all fragments
-            const pass = fragments.every((f) => passesQueryFragment(update.entity, f as EntityQueryFragment)); // We early return if the query contains proxies
             if (pass) {
-              // Entity didn't pass before but passes now, forward update end enter
-              matching.add(update.entity);
-              return { ...update, type: UpdateType.Enter };
+              // Entity passed before and still passes, forward update
+              return { ...update, type: UpdateType.Update };
+            } else {
+              // Entity passed before but not anymore, forward update and exit
+              matching.delete(update.entity);
+              return { ...update, type: UpdateType.Exit };
             }
-          }),
-      filterNullish(),
-    );
+          }
+
+          // This entity didn't match before, check all fragments
+          const pass = fragments.every((f) => passesQueryFragment(update.entity, f as EntityQueryFragment)); // We early return if the query contains proxies
+          if (pass) {
+            // Entity didn't pass before but passes now, forward update end enter
+            matching.add(update.entity);
+            return { ...update, type: UpdateType.Enter };
+          }
+        }),
+    filterNullish(),
+  );
 
   return {
     matching,

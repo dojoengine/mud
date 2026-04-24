@@ -1,6 +1,6 @@
 import { transformIterator, uuid } from "@latticexyz/utils";
 import { mapObject } from "@latticexyz/utils";
-import { filter, map, Subject } from "rxjs";
+import { asyncScheduler, filter, map, Subject, throttleTime } from "rxjs";
 import { OptionalTypes } from "./constants";
 import { createIndexer } from "./Indexer";
 import {
@@ -22,6 +22,23 @@ export type ComponentMutationOptions = {
   /** Skip publishing this mutation to the component's update stream. Mostly used internally during initial hydration. */
   skipUpdateStream?: boolean;
 };
+
+// Cache of `component.values[firstSchemaKey]` per component, set at definition
+// time by `defineComponent`. Used by `hasComponent`/`getComponentEntities` to
+// avoid an `Object.values()[0]` allocation on every call (every query loop hits
+// these, so the cumulative cost was significant).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const primaryValuesMapCache = new WeakMap<Component<any, any, any>, Map<EntitySymbol, unknown>>();
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function getPrimaryValuesMap(component: Component<any, any, any>): Map<EntitySymbol, unknown> {
+  let map = primaryValuesMapCache.get(component);
+  if (!map) {
+    map = Object.values(component.values)[0] as Map<EntitySymbol, unknown>;
+    primaryValuesMapCache.set(component, map);
+  }
+  return map;
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function getComponentName(component: Component<any, any, any>) {
@@ -63,9 +80,11 @@ export function defineComponent<S extends Schema, M extends Metadata, T = unknow
   const values = mapObject(schema, () => new Map());
   const update$ = new Subject();
   const metadata = options?.metadata;
-  const entities = () =>
-    transformIterator((Object.values(values)[0] as Map<EntitySymbol, unknown>).keys(), getEntityString);
+  const firstValuesMap = Object.values(values)[0] as Map<EntitySymbol, unknown>;
+  const entities = () => transformIterator(firstValuesMap.keys(), getEntityString);
   let component = { values, schema, id, update$, metadata, entities, world } as Component<S, M, T>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  primaryValuesMapCache.set(component as Component<any, any, any>, firstValuesMap);
   if (options?.indexed) component = createIndexer(component);
   world.registerComponent(component as Component);
   return component;
@@ -90,7 +109,9 @@ export function setComponent<S extends Schema, T = unknown>(
   options: ComponentMutationOptions = {},
 ) {
   const entitySymbol = getEntitySymbol(entity);
-  const prevValue = getComponentValue(component, entity);
+  // Only read the previous value when we are going to publish — bulk hydration
+  // sets `skipUpdateStream: true` per write, where the prev value is unused.
+  const prevValue = options.skipUpdateStream ? undefined : getComponentValue(component, entity);
   for (const [key, val] of Object.entries(value)) {
     if (component.values[key]) {
       component.values[key].set(entitySymbol, val);
@@ -188,8 +209,7 @@ export function hasComponent<S extends Schema, T = unknown>(
   entity: Entity,
 ): boolean {
   const entitySymbol = getEntitySymbol(entity);
-  const map = Object.values(component.values)[0];
-  return map.has(entitySymbol);
+  return getPrimaryValuesMap(component).has(entitySymbol);
 }
 
 /**
@@ -211,7 +231,12 @@ export function getComponentValue<S extends Schema, T = unknown>(
   const schemaKeys = Object.keys(component.schema);
   for (const key of schemaKeys) {
     const val = component.values[key].get(entitySymbol);
-    if (val === undefined && !OptionalTypes.includes(component.schema[key])) return undefined;
+    // Nested sub-schemas (`Schema` values) are stored as a single opaque
+    // object under one top-level key; they are never an optional Type, so
+    // treating them as non-optional here is correct.
+    const fieldSchema = component.schema[key];
+    const isOptional = typeof fieldSchema !== "object" && OptionalTypes.includes(fieldSchema);
+    if (val === undefined && !isOptional) return undefined;
     value[key] = val;
   }
 
@@ -256,15 +281,86 @@ export function componentValueEquals<S extends Schema, T = unknown>(
   a?: Partial<ComponentValue<S, T>>,
   b?: ComponentValue<S, T>,
 ): boolean {
+  if (a === b) return true;
   if (!a && !b) return true;
   if (!a || !b) return false;
 
-  let equals = true;
   for (const key of Object.keys(a)) {
-    equals = a[key] === b[key];
-    if (!equals) return false;
+    if (!valueEquals(a[key], b[key])) return false;
   }
-  return equals;
+  return true;
+}
+
+/**
+ * Check whether an entity has the given partial component value, **without**
+ * materializing the full component value first. Reads only the keys present in
+ * `partial` straight from the per-key value Maps.
+ *
+ * Hot path for large components: a `HasValue(Resource, { entity_id: 42 })`
+ * check on the 216-field Eternum `Resource` component used to do 216 `Map.get`
+ * calls (the full `getComponentValue`) plus a key-by-key compare. With this it
+ * does 1 `Map.get` and 1 compare.
+ */
+export function partialValueEquals<S extends Schema, T = unknown>(
+  component: Component<S, Metadata, T>,
+  entity: Entity,
+  partial: Partial<ComponentValue<S, T>>,
+): boolean {
+  const sym = getEntitySymbol(entity);
+  for (const key of Object.keys(partial)) {
+    const valueMap = component.values[key];
+    if (!valueMap) return false;
+    if (!valueEquals(valueMap.get(sym), (partial as Record<string, unknown>)[key])) return false;
+  }
+  return true;
+}
+
+/**
+ * Equality used by query fragment checks:
+ * - Primitives / BigInt / references: `===`.
+ * - Arrays: length + element-wise recursive compare.
+ * - Plain objects: same own-key set + value-wise recursive compare.
+ * - Anything else (class instances, Map, Set, …): strict reference equality.
+ *
+ * Fixes silent `HasValue` failures on fresh array/object references with
+ * identical contents — very common for sync layers that re-emit snapshots.
+ * Also required for Dojo-style nested schemas (e.g. Eternum `WorldConfig`)
+ * where sub-structs are stored as nested objects under a single schema key.
+ */
+function valueEquals(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a === undefined || b === undefined) return false;
+
+  const aIsArray = Array.isArray(a);
+  const bIsArray = Array.isArray(b);
+  if (aIsArray !== bIsArray) return false;
+  if (aIsArray && bIsArray) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!valueEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+
+  if (typeof a !== "object" || typeof b !== "object") return false;
+  // Only deep-compare plain objects; bail on class instances and other
+  // built-ins whose identity matters (Map, Set, Date, …).
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
+
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) return false;
+    if (!valueEquals((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k])) return false;
+  }
+  return true;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  if (v === null || typeof v !== "object") return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
 }
 
 /**
@@ -343,6 +439,11 @@ export function overridableComponent<S extends Schema, M extends Metadata, T = u
   // Map from OverrideId to Override (to be able to add multiple overrides to the same Entity)
   const overrides = new Map<string, { update: Override<S, T>; nonce: number }>();
 
+  // Per-entity ordered list of override ids (insertion order = nonce order
+  // since nonces are monotonic). Lets `removeOverride` find the next active
+  // override in O(K_entity) instead of sorting every override in the world.
+  const overridesByEntity = new Map<Entity, string[]>();
+
   // Map from EntitySymbol to current overridden component value
   const overriddenEntityValues = new Map<EntitySymbol, Partial<ComponentValue<S, T>> | null>();
 
@@ -356,25 +457,33 @@ export function overridableComponent<S extends Schema, M extends Metadata, T = u
   // Add a new override to some entity
   function addOverride(id: string, update: Override<S, T>) {
     overrides.set(id, { update, nonce: nonce++ });
+    let list = overridesByEntity.get(update.entity);
+    if (!list) {
+      list = [];
+      overridesByEntity.set(update.entity, list);
+    }
+    list.push(id);
     setOverriddenComponentValue(update.entity, update.value);
   }
 
   // Remove an override from an entity
   function removeOverride(id: string) {
-    const affectedEntity = overrides.get(id)?.update.entity;
+    const entry = overrides.get(id);
+    if (!entry) return;
     overrides.delete(id);
 
-    if (affectedEntity == null) return;
+    const affectedEntity = entry.update.entity;
+    const list = overridesByEntity.get(affectedEntity);
+    if (list) {
+      const idx = list.lastIndexOf(id);
+      if (idx !== -1) list.splice(idx, 1);
+      if (list.length === 0) overridesByEntity.delete(affectedEntity);
+    }
 
-    // If there are more overries affecting this entity,
-    // set the overriddenEntityValue to the last override
-    const relevantOverrides = [...overrides.values()]
-      .filter((o) => o.update.entity === affectedEntity)
-      .sort((a, b) => (a.nonce < b.nonce ? -1 : 1));
-
-    if (relevantOverrides.length > 0) {
-      const lastOverride = relevantOverrides[relevantOverrides.length - 1];
-      setOverriddenComponentValue(affectedEntity, lastOverride.update.value);
+    const remaining = overridesByEntity.get(affectedEntity);
+    if (remaining && remaining.length > 0) {
+      const lastOverride = overrides.get(remaining[remaining.length - 1]);
+      setOverriddenComponentValue(affectedEntity, lastOverride?.update.value);
     } else {
       setOverriddenComponentValue(affectedEntity, undefined);
     }
@@ -395,9 +504,13 @@ export function overridableComponent<S extends Schema, M extends Metadata, T = u
       // Intercept calls to component.value[key].get(entity)
       if (prop === "get") {
         return (entity: EntitySymbol) => {
-          const originalValue = target.get(entity);
           const overriddenValue = overriddenEntityValues.get(entity);
-          return overriddenValue && overriddenValue[key] != null ? overriddenValue[key] : originalValue;
+          // null override clears the entity entirely.
+          if (overriddenValue === null) return undefined;
+          // `key in overriddenValue` (rather than `!= null`) preserves explicit
+          // null/undefined overrides for OptionalT-typed fields.
+          if (overriddenValue && key in overriddenValue) return overriddenValue[key];
+          return target.get(entity);
         };
       }
 
@@ -410,10 +523,30 @@ export function overridableComponent<S extends Schema, M extends Metadata, T = u
 
       // Intercept calls to component.value[key].keys()
       if (prop === "keys") {
-        return () => new Set([...target.keys(), ...overriddenEntityValues.keys()]).values();
+        // Build the merged Set in place — generators are significantly slower
+        // than direct Set iteration in V8 for full traversals (the common
+        // case). Avoids the previous double-spread (`[...a, ...b]`) which
+        // allocated an intermediate Array.
+        return () => {
+          const merged = new Set<EntitySymbol>();
+          for (const k of target.keys()) merged.add(k);
+          for (const [k, v] of overriddenEntityValues) {
+            if (v === null) continue; // null override clears the entity
+            if (!(key in v)) continue; // override doesn't define this schema key
+            merged.add(k);
+          }
+          return merged.values();
+        };
       }
 
-      return Reflect.get(target, prop, target);
+      // Map.prototype methods (`set`, `delete`, `entries`, `Symbol.iterator`,
+      // …) require `this` to be the underlying Map instance. Without binding,
+      // calls like `setComponent(Overridable, …)` throw `Method
+      // Map.prototype.set called on incompatible receiver #<Map>`. Writes pass
+      // straight through to the source map; the override layer is read-only.
+      const value = Reflect.get(target, prop, target);
+      if (typeof value === "function") return value.bind(target);
+      return value;
     },
   });
 
@@ -430,11 +563,17 @@ export function overridableComponent<S extends Schema, M extends Metadata, T = u
       if (prop === "values") return valuesProxy;
       if (prop === "update$") return update$;
       if (prop === "entities")
-        return () =>
-          new Set([
-            ...transformIterator(overriddenEntityValues.keys(), getEntityString),
-            ...target.entities(),
-          ]).values();
+        return () => {
+          // Build the merged Set in place rather than via spread; eager Set
+          // iteration is faster than a generator in V8 for the typical
+          // "consumed by `new Set(iter)` in `runQuery`" path.
+          const merged = new Set<Entity>();
+          for (const e of target.entities()) merged.add(e);
+          for (const symbol of overriddenEntityValues.keys()) {
+            merged.add(getEntityString(symbol));
+          }
+          return merged.values();
+        };
 
       return Reflect.get(target, prop);
     },
@@ -504,28 +643,35 @@ export function createLocalCache<S extends Schema, M extends Metadata, T = unkno
     console.info("Loading component", getComponentName(component), "from local cache.");
   }
 
-  // Flush the entire component to the local cache every time it updates.
-  // Note: this is highly unperformant and should only be used for components that
-  // don't update often and don't have many values
-  const updateSub = update$.subscribe(() => {
-    numUpdates++;
-    const encoded = JSON.stringify(
-      Object.entries(mapObject(values, (m) => [...m.entries()].map((e) => [getEntityString(e[0]), e[1]]))),
-    );
-    localStorage.setItem(cacheId, encoded);
-    if (numUpdates > 200) {
-      console.warn(
-        "Component",
-        getComponentName(component),
-        "was locally cached",
-        numUpdates,
-        "times since",
-        new Date(creation).toLocaleTimeString(),
-        "- the local cache is in an alpha state and should not be used with components that update frequently yet",
+  // Flush the entire component to the local cache. Each flush serializes the
+  // full component, so we coalesce bursts with `throttleTime`: the first event
+  // writes immediately (leading) and any subsequent events in the same window
+  // collapse to a single trailing write. Still alpha — recommend only for
+  // components that don't update frequently.
+  const updateSub = update$
+    .pipe(throttleTime(LOCAL_CACHE_FLUSH_MS, asyncScheduler, { leading: true, trailing: true }))
+    .subscribe(() => {
+      numUpdates++;
+      const encoded = JSON.stringify(
+        Object.entries(mapObject(values, (m) => [...m.entries()].map((e) => [getEntityString(e[0]), e[1]]))),
       );
-    }
-  });
+      localStorage.setItem(cacheId, encoded);
+      if (numUpdates > 200) {
+        console.warn(
+          "Component",
+          getComponentName(component),
+          "was locally cached",
+          numUpdates,
+          "times since",
+          new Date(creation).toLocaleTimeString(),
+          "- the local cache is in an alpha state and should not be used with components that update frequently yet",
+        );
+      }
+    });
   component.world.registerDisposer(() => updateSub?.unsubscribe());
 
   return component;
 }
+
+/** ms to coalesce `createLocalCache` flushes — one full serialization per window. */
+const LOCAL_CACHE_FLUSH_MS = 250;

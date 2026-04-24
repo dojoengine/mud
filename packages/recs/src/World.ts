@@ -1,6 +1,7 @@
 import { transformIterator } from "@latticexyz/utils";
 import { hasComponent, removeComponent } from "./Component";
 import { getEntityString, getEntitySymbol } from "./Entity";
+import { getIndexerStats } from "./Indexer";
 import { Component, Entity, EntitySymbol, World } from "./types";
 
 /**
@@ -36,10 +37,15 @@ export function createWorld() {
   }
 
   function dispose(namespace?: string) {
-    for (const [, disposer] of disposers.filter((d) => !namespace || d[0] === namespace)) {
-      disposer();
+    if (namespace == null) {
+      for (const [, disposer] of disposers) disposer();
+      disposers = [];
+      return;
     }
-    disposers = disposers.filter((d) => namespace && d[0] !== namespace);
+    for (const [ns, disposer] of disposers) {
+      if (ns === namespace) disposer();
+    }
+    disposers = disposers.filter(([ns]) => ns !== namespace);
   }
 
   function registerDisposer(disposer: () => void, namespace = "") {
@@ -99,4 +105,55 @@ export function namespaceWorld(world: ReturnType<typeof createWorld>, namespace:
  */
 export function getEntityComponents(world: World, entity: Entity): Component[] {
   return world.components.filter((component) => hasComponent(component, entity));
+}
+
+export type ComponentDiagnostics = {
+  id: string;
+  /** Entities currently carrying a value for this component. */
+  entitiesWithValue: number;
+  /** Live indexer buckets (undefined for non-indexed components). */
+  indexerBuckets?: number;
+};
+
+export type WorldDiagnostics = {
+  /** Total entities registered on the world. */
+  entityCount: number;
+  /** Total components registered on the world. */
+  componentCount: number;
+  components: ComponentDiagnostics[];
+};
+
+/**
+ * Read live health metrics for a world. Intended for long-running-session
+ * monitoring: poll periodically and watch for linear growth in
+ * `entityCount`, per-component `entitiesWithValue`, or `indexerBuckets`.
+ * Pure read — safe to call in production.
+ *
+ * @example
+ * ```ts
+ * setInterval(() => {
+ *   const d = getDiagnostics(world);
+ *   metrics.gauge("recs.entities", d.entityCount);
+ *   for (const c of d.components) {
+ *     metrics.gauge(`recs.component.${c.id}.size`, c.entitiesWithValue);
+ *     if (c.indexerBuckets) metrics.gauge(`recs.indexer.${c.id}.buckets`, c.indexerBuckets);
+ *   }
+ * }, 60_000);
+ * ```
+ */
+export function getDiagnostics(world: World): WorldDiagnostics {
+  const components: ComponentDiagnostics[] = world.components.map((component) => {
+    const valuesMap = Object.values(component.values)[0] as Map<EntitySymbol, unknown> | undefined;
+    const stats = getIndexerStats(component);
+    return {
+      id: component.id,
+      entitiesWithValue: valuesMap?.size ?? 0,
+      ...(stats ? { indexerBuckets: stats.bucketCount } : {}),
+    };
+  });
+  return {
+    entityCount: world.entitySymbols.size,
+    componentCount: world.components.length,
+    components,
+  };
 }

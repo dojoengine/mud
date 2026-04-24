@@ -30,9 +30,18 @@ export function createEntity(
   return entity;
 }
 
-/*
+/**
  * Get the symbol corresponding to an entity's string ID.
  * Entities are represented as symbols internally for memory efficiency.
+ *
+ * @remarks
+ * **Memory caveat:** `Symbol.for(key)` interns the key in the global symbol
+ * registry, which is **never garbage-collected** — even after the entity is
+ * deleted from the world and every component drops it. For long-running
+ * applications that create and discard many ephemeral entities (e.g. a
+ * 24/7 client minting transient ids per frame), the registry grows
+ * unboundedly. Reuse stable entity ids where possible; if you must churn
+ * through ids, periodically restart the session to release the registry.
  */
 export function getEntitySymbol(entityString: string): EntitySymbol {
   return Symbol.for(entityString) as EntitySymbol;
